@@ -464,7 +464,7 @@ def test_raw_node_keeps_last_display_label_from_extraction():
 def test_coverage_cannot_win_just_by_accumulating_many_low_quality_branches():
     noise = [fact(f"N{i}", f"M{i}", "Noise", subtopic=f"Noise branch {i}") for i in range(20)]
     store = make_store({"relevant": [fact("A", "B", "Relevant", subtopic="Target")], "noise": noise})
-    config = method(balance=True, coverage_anchor_fraction=0)
+    config = method(balance=True, coverage_anchor_fraction=0.0)
     hierarchy = make_hierarchy(store)
     scores = [0.95 if record.sentence == "Relevant" else 0.3 for record in store.records]
     result = Allocator(store, hierarchy, config).select(query(store, scores), RoutingResult(hierarchy.branches), [0, 1], 1, 1)
@@ -539,7 +539,7 @@ def test_failed_replay_cannot_reuse_previous_questions_retrieval(tmp_path, monke
 
 def test_e_switches_do_not_change_routing_replay_settings():
     base = CanonConfig()
-    changed = replace(base, bridge=False, balance=False, coverage_weight=0.1, coverage_anchor_fraction=0)
+    changed = replace(base, bridge=False, balance=False, coverage_weight=0.1, coverage_anchor_fraction=0.0)
     assert base.routing_settings() == changed.routing_settings()
 
 
