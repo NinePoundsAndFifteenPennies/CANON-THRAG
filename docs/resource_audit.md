@@ -22,7 +22,7 @@
 
 论文提示词要求见 [论文摘要的 prompts 部分](thrag_paper_brief.md)。上游固定版本的 [抽取提示词](https://github.com/Tiabet/TH-RAG/blob/6543fc2a8f5aadecd3032352d7d31dcd5791ec73/prompt/extract_graph.py)未规定每块 110 条上限。
 
-本地 commit `336eaa484efa58ffd301d06a98992cc0e07c6c5b` 曾加入“最多 20 条、优先重要事实”。随后按用户授权在 [抽取提示词](../thrag/prompt/extract_graph.py)和 [system prompt](../thrag/index/graph_construction.py)两处取消，恢复要求抽取全部有原句依据的非重复事实。解析器没有按条数裁剪列表；输出预算与截断处理见 [生成参数](config_reference.md#generation)。
+本地早期提交 `336eaa4` 曾将每块抽取限制为 20 条。当前[抽取提示词与请求 Schema](../thrag/prompt/extract_graph.py)规定每块最多 110 条，[落盘前校验](../thrag/index/graph_construction.py)将超限响应记为该块抽取失败。输出预算见[生成参数](config_reference.md#generation)。
 
 抽取记录的三元组、证据句和两端层级标签定义由 [论文图 schema](thrag_paper_brief.md)维护，不将完整图的节点或边数量当作抽取条数。
 
@@ -43,9 +43,9 @@
 
 ## 独立 CANON 路径与原入口的区别
 
-上面的候选过滤、来源映射与 K2 描述仍适用于现有原检索入口。新 [CANON 检索器](../thrag/canon/retriever.py) 使用独立派生存储，保留逐条事实来源、在实体候选池内精确排序，并按配置组合规范化、路由和证据分配；算法定义仅在 [方案文档](idea_digest.md#modules) 维护。全局预截断改为精确子图排名是检索策略改变，可能同时改变质量和计算成本。
+上面的候选过滤、来源映射与 K2 描述适用于原检索入口。CANON 在原始层级上准备增强索引，证据库保留每句的全部事实和 chunk 来源。[CANON 检索器](../thrag/canon/retriever.py) 在所选实体的完整候选池内精确排序。路由与分配规则见[方案文档](idea_digest.md#modules)。
 
-这些行为没有回写到作者检索实现。CANON 的 `baseline` 仅指新系统内部关闭增强路由时复用原选择器；即使所有研究模块关闭，新入口仍使用自己的证据存储和检索实现，不应据此把该结果标为未经修改的作者源码结果。作者源码对照由用户独立运行，不设修复版基线预设或自动归因报告。
+CANON 的 `baseline` 复用原主题及子主题选择器，后续检索与证据分配仍走 CANON。与原 TH-RAG 的端到端对照使用原入口单独运行。
 
 原始抽取缓存没有自动获得模型版本证明；CANON manifest 中的抽取 SHA256 是输入快照身份，当前模型信息记录的是本次运行配置。原始抽取模型、commit 等历史信息仍需与用户已有抽取记录对应，不能从当前配置倒推。
 

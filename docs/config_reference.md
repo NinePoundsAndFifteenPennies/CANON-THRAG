@@ -16,11 +16,11 @@
 |---|---|
 | `THRAG_STORAGE_ROOT` | 数据与结果根目录。相对值以 `thrag/` 为基准；未设置时 Linux 使用 `config.py` 的服务器默认路径，其他平台使用 `thrag/`。不改变代码目录的 tokenizer 和 pipeline state 位置。 |
 | `LLM_API_KEY`、`LLM_BASE_URL` | 传给 API 客户端的密钥与地址。 |
-| `LLM_THINKING` | 接受 `enabled/disabled`，通过 `chat_template_kwargs.enable_thinking` 作用于所有模型调用。 |
-| `DEFAULT_MODEL` | 建图抽取、主题及子主题选择使用的模型 ID。 |
+| `LLM_THINKING` | 接受 `enabled/disabled`，控制抽取、在线选路、回答及 pairwise judge 请求的 `chat_template_kwargs.enable_thinking`。CANON 离线分支蒸馏与证据句消歧固定关闭思考。 |
+| `DEFAULT_MODEL` | 建图抽取、主题及子主题选择，以及 CANON 的分支蒸馏、证据句消歧和卡片联合选择使用的模型 ID。 |
 | `CHAT_MODEL` | 最终短答、长答使用的模型 ID；未设置时继承 `DEFAULT_MODEL`。 |
 | `EVAL_MODEL` | Pairwise LLM judge 使用的模型 ID；未设置时继承 `DEFAULT_MODEL`。F1 评测不调用模型。 |
-| `CHAT_TOKENIZER_PATH` | 原文切块与 evidence context 计数所用的本地 tokenizer 目录；相对值以 `thrag/` 为基准。 |
+| `CHAT_TOKENIZER_PATH` | 原文切块、证据上下文计数及请求预算所用的本地 tokenizer 目录。相对值以 `thrag/` 为基准。 |
 | `E5_MODEL_PATH` | 本地 CPU E5 模型及其 WordPiece tokenizer 目录。 |
 
 模型 ID 必须是服务 `/v1/models` 接受的名称。思考开关采用 [Qwen 的 vLLM 参数形式](https://huggingface.co/Qwen/Qwen3.5-9B#instruct-or-non-thinking-mode)，不是提示词中的 `/nothink`。
@@ -30,9 +30,9 @@
 
 | 配置 | 实际作用与限制 |
 |---|---|
-| `TEMPERATURE` | 只读取，未用于模型调用。建图抽取和最终短答的温度均硬编码为 0。 |
+| `TEMPERATURE` | 只读取，未用于模型调用。建图抽取、最终短答、CANON 离线分支蒸馏与证据句消歧均使用温度 0。 |
 | `MAX_TOKENS_RESPONSE` | 仅建图抽取的输出上限；响应因长度截断时会报错，不缓存不完整抽取。 |
-| `ANSWER_TEMPERATURE` | 主题选择、子主题选择及长答的温度；不控制短答。 |
+| `ANSWER_TEMPERATURE` | 主题选择、子主题选择、CANON 卡片联合选择及长答的温度。 |
 | `ANSWER_MAX_TOKENS` | 长答直接使用；短答实际使用 `max(64, min(256, value))`。 |
 | `EVAL_TEMPERATURE` | 仅 pairwise LLM judge 的温度。 |
 
@@ -52,7 +52,7 @@
 
 聊天 tokenizer 通过 `AutoTokenizer.from_pretrained(..., local_files_only=True, use_fast=True)` 加载，原文切块不添加 BOS/EOS、不套 chat template。模型权重位于推理服务；本地 tokenizer 的来源、各文件 revision 和 SHA256 见其目录内的 `SOURCE.json`，当前文件为 [Qwen tokenizer 来源](../thrag/tokenizers/qwen3.5-9b/SOURCE.json)。旧 DeepSeek tokenizer 作为既有资源保留，不再是默认配置。
 
-E5 通过 Sentence-Transformers 仅在 CPU 本地加载。query 加 `query: `，证据句加 `passage: `；输出归一化 float32、768 维向量。其 WordPiece 与切块 tokenizer 独立，嵌入对象是证据句，不是完整 chunk。索引维数不匹配时拒绝加载。
+E5 通过 Sentence-Transformers 在本地 CPU 上加载，使用独立的 WordPiece 分词器，输出归一化的 768 维 float32 向量。问题使用 `query: ` 前缀，检索侧文本使用 `passage: ` 前缀。证据按句编码，CANON 还编码标签、实体名、分支摘要和典型问法。
 
 本地 context 计数仅覆盖证据文本；API usage 才包含完整请求格式。更换 tokenizer 即使保持切块参数，也会改变 chunk 边界；缓存处理见 [迁移与重建](../thrag/SETUP_GUIDE.md#migration)。
 
@@ -67,7 +67,7 @@ E5 通过 Sentence-Transformers 仅在 CPU 本地加载。query 加 `query: `，
 | `TOP_K1_LONG`、`TOP_K2_LONG` | 长答对应的检索上限。 |
 | `EMBEDDING_TOP_K` | 底层 `EdgeEmbedderFAISS.search()` 未指定 `top_k` 时的默认值；主流程显式传 K1，因此通常不会用到。 |
 | `OVERRETRIEVE_FACTOR` | 有 entity filter 时的全局预召回倍率；无 filter 时不使用。 |
-| `MAX_CONTEXT_LENGTH` | 主题选择计入聊天模板、输出预留及安全余量；超长候选先压缩再分批选择。CANON 联合选择也使用它检查输入预算；不修改 vLLM 启动设置，不自动裁剪最终回答上下文。 |
+| `MAX_CONTEXT_LENGTH` | 客户端请求窗口。主题选择对超长候选先压缩再分批。CANON 离线请求按窗口拆批，在线联合选择在预留输出预算后裁减候选卡片。最终回答使用完整的入选证据，服务窗口由 vLLM 启动参数决定。 |
 
 候选过滤、失败回退、K2 去重扫描与来源映射的具体语义集中在 [实现差异](resource_audit.md#retrieval)。
 
@@ -76,11 +76,11 @@ E5 通过 Sentence-Transformers 仅在 CPU 本地加载。query 加 `query: `，
 
 | 配置 | 实际作用与限制 |
 |---|---|
-| `MAX_WORKERS` | 线程池上限；经 `create_answer_completion` 的主题/子主题选择和回答还共享进程内请求信号量。抽取和独立 judge 的请求不由该信号量统一协调。 |
-| `MAX_RETRIES` | 主题/子主题选择的尝试次数（含首轮），另受选择器内部有限上限约束；选择器关闭 SDK 重试以避免预算相乘。 |
+| `MAX_WORKERS` | 线程池上限，也控制 CANON 离线批请求的并发数。经 `create_answer_completion` 的请求共用进程内信号量，抽取与独立 judge 单独发起请求。 |
+| `MAX_RETRIES` | 限制在线选择器的总尝试次数（含首轮），各选择器另有上限并关闭 SDK 重试。CANON 离线请求允许最多 `min(2, max(0, MAX_RETRIES - 1))` 次 SDK 重试，响应内容校验失败可额外重发一次。 |
 | `RETRY_BACKOFF` | 选择器失败尝试之间的指数退避起点。 |
 
-一次问答先选择主题，再为各主题并行选择子主题，最后生成答案。虽然外层和内层线程池嵌套，但当前问答请求经共享信号量限流，不应再将两个线程数相乘当作正常在途 HTTP 请求数。抽取和 pairwise judge 只有一层线程池。pipeline 阶段依次执行；另开多个进程会叠加负载。
+原检索入口和 CANON 的 `baseline` 先选择主题，再并行选择各主题下的子主题，最后生成答案。嵌套问答线程池内的请求受共享信号量约束。抽取和 pairwise judge 只有一层线程池。pipeline 阶段依次执行，另开多个进程会叠加负载。
 
 当前没有跨进程请求限流或服务负载自适应。原入口每个问答线程独立加载图与 FAISS；CANON 入口在进程内共享只读证据、图和向量，每个回答线程单独保存本题状态。E5 encoder 继续共享并用锁串行 encode。代码依据：[问答外层](../thrag/generate/answer_generation_short.py)、[子主题内层](../thrag/generate/Retriever.py)、[模型服务](../thrag/model_services.py)。
 
@@ -105,27 +105,21 @@ E5 通过 Sentence-Transformers 仅在 CPU 本地加载。query 加 `query: `，
 
 | 配置 | 作用 |
 |---|---|
-| `CANON_HIERARCHY` | `none`、`split`、`split_merge`；关闭规范化不关闭其他模块。 |
-| `CANON_SOFT_LINKS` | 构建软连接；只有 A/融合路由使用它传播，B/原选择器不读软边分数。 |
-| `CANON_ROUTING` | `baseline`、`a`、`b`、`hybrid`；`baseline` 仅指复用原选择器，不代表作者源码实验版本。 |
-| `CANON_BRIDGE`、`CANON_BALANCE` | 分别开启桥梁接力加权和分支均衡分配。 |
-| `CANON_MERGE_NEIGHBORS` | 每个标签召回的近邻数量；子主题硬合并只在相同 canonical 父主题组内召回。 |
-| `CANON_MERGE_LABEL_THRESHOLD`、`CANON_MERGE_CONTEXT_THRESHOLD` | 硬合并须同时满足的标签及上下文门槛；检查所有跨簇原始成员对。 |
-| `CANON_SENTENCE_PROTOTYPE_WEIGHT` | 上下文相似度中句子原型的权重；其余质量分给实体名称原型。 |
-| `CANON_SOFT_LABEL_THRESHOLD`、`CANON_SOFT_CONTEXT_THRESHOLD` | 软边标签及上下文门槛；Subtopic 还检查父主题相容性。 |
-| `CANON_SOFT_NEIGHBORS` | 每节点最多保留的互选软邻居数量。 |
-| `CANON_SOFT_TRANSITION_WEIGHT` | 扩散时软边关系组相对其他关系组的质量；为零时软边不传播。 |
-| `CANON_SEED_SENTENCES`、`CANON_SEED_LABELS` | A 的底层种子句数量、每种层级节点的标签种子数量。 |
+| `CANON_SENTENCE_VIEW` | `raw` 用原句，`triple` 添加事实前缀，`llm` 按需补块内上下文。各视图改变句子相似度，共用分支索引。[视图定义](idea_digest.md#sentence-views) |
+| `CANON_ROUTING` | `a` 用扩散选路，`b` 用卡片联合选择，`hybrid` 由 A 提候选、B 选择。`baseline` 在 CANON 中复用逐层标签选择器。 |
+| `CANON_BRIDGE`、`CANON_BALANCE` | 分别控制候选证据句的接力加分和来源块的相关性保护与分支覆盖。 |
+| `CANON_SEED_SENTENCES`、`CANON_SEED_LABELS` | A 用来激活实体的高分句数量，以及按多视角分数选作种子的 Topic 和 Subtopic 数量（两层分别取）。 |
 | `CANON_BOTTOM_UP_WEIGHT` | 底层种子的混合权重；余下质量用于顶层种子，再均分给 Topic/Subtopic。 |
 | `CANON_RESTART` | 每轮重新注入初始查询种子的质量比例。 |
 | `CANON_DIFFUSION_ITERATIONS`、`CANON_DIFFUSION_TOLERANCE` | 迭代上限与全体节点分数的 L1 停止门槛；记录未收敛截断状态。 |
-| `CANON_ACTIVATION_LABEL_WEIGHT`、`CANON_ACTIVATION_TOP_N` | B 的标签/证据混合权重和证据 Top-n 均值窗口；融合版候选排名来自 A。 |
+| `CANON_ACTIVATION_LABEL_WEIGHT`、`CANON_ACTIVATION_TOP_N` | 独立 B 中，前者是分支语义分的权重，余下权重给该路径最高 n 个句子相似度的均值。Hybrid 的候选排名来自 A。 |
 | `CANON_CANDIDATE_TOPICS`、`CANON_CANDIDATE_SUBTOPICS` | B/融合的主题、每主题子主题候选上限；零表示相应原选择上限的两倍，提示词预算可能进一步缩减。 |
 | `CANON_PREVIEW_INPUT_TOKENS` | 联合选择输入预算，还受服务窗口扣除输出预算和余量后的限制。 |
-| `CANON_PREVIEW_SENTENCE_TOKENS`、`CANON_PREVIEW_ENTITIES` | 每张卡片的证据片段 token 上限及实体预览数。 |
-| `CANON_ROUTE_ATTEMPTS` | 联合选择总尝试次数（含首轮），还受 `MAX_RETRIES` 限制。正常完成只需一次请求。 |
+| `CANON_PREVIEW_SENTENCE_TOKENS`、`CANON_PREVIEW_ENTITIES` | 每张卡片的摘要与命中原句共用的文本 token 数，以及展示的匹配实体数。 |
+| `CANON_ROUTE_ATTEMPTS` | 联合选路的总尝试次数（含首轮），还受 `MAX_RETRIES` 限制。可重试错误耗尽预算后，按保留的候选顺序回退。 |
 | `CANON_BRIDGE_SEED_SENTENCES`、`CANON_BRIDGE_WEIGHT` | 桥梁候选的高分句数量和加权强度；只传播一次，不扩大路由子图。 |
-| `CANON_COVERAGE_WEIGHT` | chunk 选择中分支覆盖边际收益的权重。 |
+| `CANON_COVERAGE_WEIGHT` | 分配剩余 chunk 名额时，归一化新增分支覆盖的权重，余下权重给块相关性。 |
+| `CANON_COVERAGE_ANCHOR_FRACTION` | 开启 `balance` 时，按接力前相关性预留的 K2 份额，块数向上取整并受候选块数限制。 |
 
 A/B/融合的最终主题、每主题子主题数量上限复用现有 `*_CHOICE_MAX`，不强制补足原提示词的最小选择数；`baseline` 路由沿用原选择器行为。K1/K2 按短答/长答配置读取；`retrieve` 阶段使用短答预算，并要求 `1 <= K2 <= K1`。
 

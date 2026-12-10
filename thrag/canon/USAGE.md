@@ -7,28 +7,26 @@
 <a id="prepare"></a>
 ## 1. 准备输入与派生产物
 
-需要完整、相互一致的 `<dataset>_graph.json` 和 `<dataset>_kv_store.json`，且没有待处理的抽取失败。请先通过原抽取/修复入口完成这一阶段；增强入口不会自动重抽事实。
-
-新入口不要求已有 GEXF 或旧句子 FAISS 索引。可以单独准备派生产物：
+从 `<storage_root>/results/index/` 读取同一次抽取的 `<dataset>_graph.json` 和 `<dataset>_kv_store.json`。两者的 chunk 与内容须对应，抽取失败须已修复。已有这两份文件即可准备索引，无需重抽事实或重建 GEXF、FAISS。检索与问答阶段另读 `data/<dataset>/qa.json`。
 
 ```bash
-python -m canon.pipeline --dataset my_dataset --steps prepare
+python -u -m canon.pipeline --dataset multihop_1000 --sentence-view raw --steps prepare
 ```
 
-将 `my_dataset` 换成实际数据集名。准备阶段编码句子与标签/实体词表，构建选定的层级视图并记录输入与模型指纹，不调用 LLM。复用缓存时也会读取模型文件计算指纹。
+首次准备需要可用的 Qwen 服务和本地 E5。程序复用或生成基础证据向量，再为全数据集的分支蒸馏摘要和两条典型问法。缺少缓存时，直接运行问答也会先完成这一步，包括选择 `a` 或 `baseline` 时。离线批次成功即保存，正常重跑会续用已完成的结果。
+
+从旧版迁移时，移除旧命令中的 `--hierarchy` 和 `--soft-links`。现有 `.env` 中的旧归一化字段会被忽略，旧层级产物可留在原处。
 
 <a id="full"></a>
-## 2. 运行“基础优化＋三个模块”
+## 2. 运行增强问答
 
-下面显式开启三个模块，使用 A+B 融合路由，避免现有 `.env` 中不同的模块开关影响组合：
+以下短答命令使用原句视图、Hybrid 路由、证据接力和分支覆盖。数据集名称可按需替换。
 
 ```bash
-python -m canon.pipeline --dataset my_dataset --hierarchy split_merge --soft-links on --routing hybrid --bridge on --balance on --steps generate_short
+python -u -m canon.pipeline --dataset multihop_1000 --sentence-view raw --routing hybrid --bridge on --balance on --steps generate_short
 ```
 
-这条命令使用增强版完整来源关联和精确子图检索，并叠加层次规范化、融合路由、桥梁与均衡选择。需要的派生产物会按当前配置准备或复用。
-
-单独使用 A 或 B 时，保留上面其余参数，只把 `--routing hybrid` 改为 `--routing a` 或 `--routing b`。
+首次试跑可在末尾加 `--limit 3`。这只限制问答题数，试跑和全量运行共用分支索引。准备完成后，终端的 `Sentence view:` 显示实际句子视图。
 
 <a id="short-prompt"></a>
 ### 指定短答提示词
@@ -36,7 +34,7 @@ python -m canon.pipeline --dataset my_dataset --hierarchy split_merge --soft-lin
 用 `--short-prompt FILE.py` 手动选择短答模板，可与模块开关一起使用：
 
 ```bash
-python -m canon.pipeline --dataset my_dataset --hierarchy split_merge --soft-links on --routing hybrid --bridge on --balance on --steps generate_short --short-prompt prompt/answer_short.py
+python -m canon.pipeline --dataset multihop_1000 --sentence-view raw --routing hybrid --steps generate_short --short-prompt prompt/answer_short.py
 ```
 
 模板变量、默认文件、路径规则和源码注释的写法见 [短答模板说明](../SETUP_GUIDE.md#short-prompt)。参数用于 `generate_short`；同一命令包含多个生成阶段时，模板选择仅作用于短答。模板在运行开始时加载并校验。
@@ -50,38 +48,36 @@ python -m canon.pipeline --dataset my_dataset --hierarchy split_merge --soft-lin
 | `--steps retrieve` | 只记录检索结果，不生成最终答案，使用短答 K1/K2 |
 | 不传 `--steps` | 准备派生产物并生成短答案 |
 
-只做 A 路由检索时无需 LLM 密钥；B、融合及现有选择器仍会调用路由模型，生成答案也需要模型服务。
+复用已准备好的索引和句子视图时，A 的在线检索无需路由模型。B、Hybrid 和原标签选择器会调用路由模型，生成最终答案也需要模型服务。
 
 限定运行范围可加 `--limit 10`，或用 `--question-indices 0 3 7` 指定原 `qa.json` 的零起始行号，两者互斥。重复问题文本保留各自的行号和问题 ID。
 
 <a id="switches"></a>
-## 3. 分别切换模块
+## 3. 切换句子视图与消融
 
-只拆分并加软边，不做硬合并：
-
-```bash
-python -m canon.pipeline --dataset my_dataset --hierarchy split --soft-links on --routing hybrid
-```
-
-关闭层次规范化，使用 A 和仅桥梁加权的证据分配：
+与上面的 `raw` 组比较时，下面两组只改句子视图。`triple` 加事实前缀，`llm` 对需要消歧的句子调用 Qwen 补前缀。首次使用某个视图会准备对应句向量，分支摘要和问法共用。
 
 ```bash
-python -m canon.pipeline --dataset my_dataset --hierarchy none --soft-links off --routing a --bridge on --balance off
+python -u -m canon.pipeline --dataset multihop_1000 --sentence-view triple --routing hybrid --bridge on --balance on --steps generate_short
+python -u -m canon.pipeline --dataset multihop_1000 --sentence-view llm --routing hybrid --bridge on --balance on --steps generate_short
 ```
 
-`--routing baseline` 只表示在增强系统内复用现有主题/子主题选择器。`--bridge off --balance off` 关闭两个证据分配子功能，使用普通 cosine 排序及不同 chunk 扫描。
+- **比较路由**时，将 `--routing hybrid` 切为 `--routing a`、`--routing b` 或 `--routing baseline`。最后一种在 CANON 内复用逐层标签选择器。原 TH-RAG 对照仍从原 `pipeline.py` 运行。
+- **比较证据分配**时，用 `--bridge off` 关闭候选句的接力加分，用 `--balance off` 关闭 chunk 的保护与覆盖选择。要固定每题的路径，可加 `--routing-from RUN_DIR`，将 `RUN_DIR` 换为完整组的运行目录或阶段目录。来源需有对应题目的成功检查点，索引、句子视图、路由模型及设置须匹配。复用路径后重新分配证据、生成答案。比较选路耗时时使用实际执行路由的记录。
 
-**这些模块开关不会关闭基础优化。**作者源码的原版对照仍由用户单独运行；原 `pipeline.py` 不会自动启用本包。
+增强索引是上述组合的固定前置步骤。整体验证索引贡献所缺的对照见[方案文档](../../docs/idea_digest.md#validation)。
 
 <a id="outputs"></a>
 ## 4. 产物、缓存与续跑
 
-所有增强版产物位于 `<storage_root>/results/canon/`：
+所有增强版产物位于 `<storage_root>/results/canon/`。下表的证据目录和索引目录分别由终端的 `Evidence artifacts` 和 `Routing index` 给出。
 
 | 相对位置 | 内容 |
 |---|---|
-| `artifacts/<dataset>/evidence-<fingerprint>/` | 完整句子/事实来源、句子与词表向量、校验清单 |
-| `artifacts/<dataset>/hierarchy-<fingerprint>/` | 层级图、逐条路径、`canonical_map.json`、标签向量 |
+| `artifacts/<dataset>/evidence-<fingerprint>/` | 基础证据目录，含原句、事实来源、句子与词表向量 |
+| `<证据目录>/routing-index-<模型ID>/` | 路由索引目录。`hierarchy.json` 保存层级、分支文本和事实转移，`branch_views.npy` 保存摘要及问法向量，`profiles.sqlite3` 保存蒸馏进度。模型 ID 经过 URL 编码 |
+| `<证据目录>/sentences-triple/vectors.npy` | 三元组前缀视图的句向量 |
+| `<索引目录>/sentences-llm/` | `vectors.npy` 为消歧视图的句向量，`prefixes.sqlite3` 在有待消歧句时保存前缀进度 |
 | `runs/<dataset>/<run-id>/manifest.json` | 实际配置、代码与输入身份、模型、问题 ID、阶段状态 |
 | `runs/<dataset>/<run-id>/<stage>/questions/` | 原子写入的逐题检查点，含错误和检索详情 |
 | `runs/<dataset>/<run-id>/<stage>/answers.json` | 按输入顺序保存的短答或长答，附问题 ID 与运行信息 |
@@ -89,7 +85,7 @@ python -m canon.pipeline --dataset my_dataset --hierarchy none --soft-links off 
 
 默认运行 ID 根据有效配置与输入生成。显式 `--run-id NAME` 不能复用于另一套输入或配置。重复同一命令会复用成功的逐题检查点，并重试失败题。
 
-`--force` 仅重建 CANON 派生产物和选定结果阶段，不覆盖原抽取/KV 或原入口结果。旧的损坏缓存会被拒绝，并提示重建。`.building` 文件用于阻止同一产物的并发写入；崩溃后须先确认没有仍在写入的进程，再移除遗留锁。
+`--steps generate_short --force` 重跑所选问题并复用已有索引。只有阶段包含 `prepare`（包括默认阶段组合）且传入 `--force` 时，才会重建基础证据、路由索引及当前句子视图。`.building` 是产物写入锁，异常退出后应先确认写入进程已结束，再清理遗留锁。
 
 服务在相同 URL 和模型 ID 下更换权重无法自动识别，更新部署后需显式重跑相关结果。manifest 中原抽取 SHA256 标识输入快照；当前模型配置不能倒推原始抽取时的模型或 commit。
 
