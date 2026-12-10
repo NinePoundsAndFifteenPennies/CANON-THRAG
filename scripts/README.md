@@ -6,12 +6,12 @@
 
 | 入口 | 默认输入 | 默认输出目录 |
 |---|---|---|
-| `prepare_hotpotqa_1000.py` | `/data/panzheng/canon-thrag/datasets/distractor/validation-00000-of-00001.parquet` | `/data/panzheng/canon-thrag/data/hotpotqa_1000/` |
-| `prepare_multihop_1000.py` | `/data/panzheng/canon-thrag/datasets/MultiHop/MultiHopRAG.json` 和同目录 `corpus.json` | `/data/panzheng/canon-thrag/data/multihop_1000/` |
-| `prepare_ultradomain_agriculture.py` | `/data/panzheng/canon-thrag/datasets/UltraDomain/agriculture.jsonl` | `/data/panzheng/canon-thrag/data/ultradomain_agriculture/` |
-| `prepare_ultradomain_cs.py` | `/data/panzheng/canon-thrag/datasets/UltraDomain/cs.jsonl` | `/data/panzheng/canon-thrag/data/ultradomain_cs/` |
-| `prepare_ultradomain_legal.py` | `/data/panzheng/canon-thrag/datasets/UltraDomain/legal.jsonl` | `/data/panzheng/canon-thrag/data/ultradomain_legal/` |
-| `prepare_ultradomain_mix.py` | `/data/panzheng/canon-thrag/datasets/UltraDomain/mix.jsonl` | `/data/panzheng/canon-thrag/data/ultradomain_mix/` |
+| `prepare_hotpotqa_1000.py` | `/home/data/panzheng/canon-thrag/datasets/HotpotQA/distractor/validation-00000-of-00001.parquet` | `/home/data/panzheng/canon-thrag/data/hotpotqa_1000/` |
+| `prepare_multihop_1000.py` | `/home/data/panzheng/canon-thrag/datasets/MultiHop/MultiHopRAG.json` 和同目录 `corpus.json` | `/home/data/panzheng/canon-thrag/data/multihop_1000/` |
+| `prepare_ultradomain_agriculture.py` | `/home/data/panzheng/canon-thrag/datasets/UltraDomain/agriculture.jsonl` | `/home/data/panzheng/canon-thrag/data/ultradomain_agriculture/` |
+| `prepare_ultradomain_cs.py` | `/home/data/panzheng/canon-thrag/datasets/UltraDomain/cs.jsonl` | `/home/data/panzheng/canon-thrag/data/ultradomain_cs/` |
+| `prepare_ultradomain_legal.py` | `/home/data/panzheng/canon-thrag/datasets/UltraDomain/legal.jsonl` | `/home/data/panzheng/canon-thrag/data/ultradomain_legal/` |
+| `prepare_ultradomain_mix.py` | `/home/data/panzheng/canon-thrag/datasets/UltraDomain/mix.jsonl` | `/home/data/panzheng/canon-thrag/data/ultradomain_mix/` |
 
 ## 服务器运行命令
 

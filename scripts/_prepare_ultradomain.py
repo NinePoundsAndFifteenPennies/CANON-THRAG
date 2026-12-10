@@ -30,8 +30,8 @@ from _prepare_common import (
 )
 
 
-DATA_ROOT = Path("/data/panzheng/canon-thrag/datasets/UltraDomain")
-OUTPUT_ROOT = Path("/data/panzheng/canon-thrag/data")
+DATA_ROOT = Path("/home/data/panzheng/canon-thrag/datasets/UltraDomain")
+OUTPUT_ROOT = Path("/home/data/panzheng/canon-thrag/data")
 SAMPLE_SIZE = 100
 DEFAULT_SEED = 42
 

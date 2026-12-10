@@ -141,7 +141,7 @@ python -u -m canon.pipeline --dataset multihop_1000 --hierarchy normalize --soft
 正常实验每次运行一条命令即可，不需要指定 `--routing-from`。如果只想比较 `bridge`、`balance` 的作用，可以让同一道题沿用上次选出的主题—子主题组合，再重新选择证据并生成答案，减少重新选择主题带来的干扰。例如：
 
 ```bash
-python -u -m canon.pipeline --dataset multihop_1000 --hierarchy normalize --soft-links on --routing hybrid --bridge off --balance off --routing-from /data/panzheng/canon-thrag/results/canon/runs/multihop_1000/normalize_v2_full --run-id normalize_v2_no_e --steps generate_short --short-prompt prompt/answer_short.py
+python -u -m canon.pipeline --dataset multihop_1000 --hierarchy normalize --soft-links on --routing hybrid --bridge off --balance off --routing-from /home/data/panzheng/canon-thrag/results/canon/runs/multihop_1000/normalize_v2_full --run-id normalize_v2_no_e --steps generate_short --short-prompt prompt/answer_short.py
 ```
 
 这只是可选用法。每道题复用的是它自己的选择结果，不是所有题共用同一组主题。来源须是当前新版生成的结果；问题、层级图及路由设置要一致，所以更换 H 或 R 时仍需重新选择。复用不读取来源答案，也不重新调用路由模型，耗时不能直接当作完整重跑的耗时。

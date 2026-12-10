@@ -20,7 +20,7 @@ class THRAGConfig:
         self.project_root = Path(__file__).resolve().parent
         self.dataset_name = dataset_name
 
-        default_storage_root = "/data/panzheng/canon-thrag" if sys.platform.startswith("linux") else "."
+        default_storage_root = "/home/data/panzheng/canon-thrag" if sys.platform.startswith("linux") else "."
         storage_root = Path(os.getenv("THRAG_STORAGE_ROOT", default_storage_root)).expanduser()
         if not storage_root.is_absolute():
             storage_root = self.project_root / storage_root
@@ -54,7 +54,9 @@ class THRAGConfig:
         if not tokenizer_path.is_absolute():
             tokenizer_path = self.project_root / tokenizer_path
         self.chat_tokenizer_path = str(tokenizer_path.resolve())
-        self.e5_model_path = os.getenv("E5_MODEL_PATH", "/data/panzheng/bearrag/models/e5-base-v2")
+        self.e5_model_path = os.getenv(
+            "E5_MODEL_PATH", "/home/data/panzheng/canon-thrag/models/e5-base-v2"
+        )
         self.e5_batch_size = int(os.getenv("E5_BATCH_SIZE", "32"))
         self.e5_max_length = int(os.getenv("E5_MAX_LENGTH", "512"))
         if self.e5_batch_size < 1:

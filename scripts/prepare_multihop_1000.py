@@ -30,9 +30,9 @@ from _prepare_common import (
 )
 
 
-DEFAULT_QUERIES = Path("/data/panzheng/canon-thrag/datasets/MultiHop/MultiHopRAG.json")
-DEFAULT_CORPUS = Path("/data/panzheng/canon-thrag/datasets/MultiHop/corpus.json")
-DEFAULT_OUTPUT = Path("/data/panzheng/canon-thrag/data/multihop_1000")
+DEFAULT_QUERIES = Path("/home/data/panzheng/canon-thrag/datasets/MultiHop/MultiHopRAG.json")
+DEFAULT_CORPUS = Path("/home/data/panzheng/canon-thrag/datasets/MultiHop/corpus.json")
+DEFAULT_OUTPUT = Path("/home/data/panzheng/canon-thrag/data/multihop_1000")
 EVIDENCE_FIELDS = ("title", "source", "url", "author", "published_at", "category", "fact")
 
 

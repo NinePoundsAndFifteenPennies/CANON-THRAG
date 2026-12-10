@@ -30,9 +30,9 @@ from _prepare_common import (
 
 
 DEFAULT_INPUT = Path(
-    "/data/panzheng/canon-thrag/datasets/distractor/validation-00000-of-00001.parquet"
+    "/home/data/panzheng/canon-thrag/datasets/HotpotQA/distractor/validation-00000-of-00001.parquet"
 )
-DEFAULT_OUTPUT = Path("/data/panzheng/canon-thrag/data/hotpotqa_1000")
+DEFAULT_OUTPUT = Path("/home/data/panzheng/canon-thrag/data/hotpotqa_1000")
 INPUT_COLUMNS = ("id", "question", "answer", "type", "level", "supporting_facts", "context")
 
 
