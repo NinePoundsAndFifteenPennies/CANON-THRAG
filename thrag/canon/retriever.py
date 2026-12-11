@@ -1,4 +1,4 @@
-"""Compose independent hierarchy, routing, and evidence-allocation stages."""
+"""Compose independent routing-oriented index, routing, and evidence-allocation stages."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ class CanonRetriever:
         sentence_vectors: np.ndarray | None = None,
     ) -> None:
         self.store, self.hierarchy, self.encoder = store, hierarchy, encoder
-        self.sentence_vectors = store.vectors if sentence_vectors is None else sentence_vectors
+        self.sentence_vectors = hierarchy.sentence_vectors if sentence_vectors is None else sentence_vectors
         self.config, self.runtime = config, runtime
         self.router = router if router is not None else make_router(store, hierarchy, config, runtime, client)
         self.allocator = Allocator(store, hierarchy, config)
@@ -55,8 +55,9 @@ class CanonRetriever:
         vector = unit_rows(self.encoder.encode_queries([query]))[0]
         if vector.shape != (self.store.dimension,):
             raise ValueError("Query embedding dimension differs from the prepared evidence")
-        # One query embedding and one global score vector are reused by all stages.
-        context = QueryContext(query, vector, self.sentence_vectors @ vector)
+        # One query embedding and one global fused score vector are reused by all stages.
+        sentence_scores = self.hierarchy.score_sentences(self.sentence_vectors @ vector, query)
+        context = QueryContext(query, vector, sentence_scores)
         scored_at = perf_counter()
         calls: list[dict[str, Any]] = []
         try:
@@ -69,7 +70,7 @@ class CanonRetriever:
                 "seconds": {"retrieval": perf_counter() - started},
             }) from exc
         routed_at = perf_counter()
-        candidates = self.store.candidates(self.hierarchy.entities_for(routing.paths))
+        candidates, materialization = self.hierarchy.materialize_candidates(routing, self.store)
         fallback = None
         if not candidates:
             candidates = list(range(len(self.store.records)))
@@ -88,12 +89,33 @@ class CanonRetriever:
             "chunks": selection.chunks,
             "edges": [self.store.edge_result(index, selection.scores[index], rank) for rank, index in enumerate(selection.indices, start=1)],
             "topics": topics, "subtopics": subtopics,
-            "paths": [{"topic_id": topic, "subtopic_id": subtopic, "score": routing.scores.get((topic, subtopic))} for topic, subtopic in routing.paths],
+            "paths": [
+                {
+                    "topic_id": topic,
+                    "subtopic_id": subtopic,
+                    "score": routing.scores.get((topic, subtopic)),
+                    **(
+                        {"bridge_entity": routing.provenance[(topic, subtopic)]}
+                        if (topic, subtopic) in routing.provenance
+                        else {}
+                    ),
+                }
+                for topic, subtopic in routing.paths
+            ],
             "diagnostics": {
-                "routing": routing.diagnostics, "allocation": selection.diagnostics, "fallback": fallback,
-                "routing_calls": len(calls), "calls": calls,
-                "seconds": {"embedding_and_scoring": scored_at - started, "routing": routed_at - scored_at,
-                            "allocation": finished - routed_at, "retrieval": finished - started},
-                "entity_filter_size": len(self.hierarchy.entities_for(routing.paths)),
+                "index_enriched": self.hierarchy.enriched,
+                "routing": routing.diagnostics,
+                "materialization": materialization,
+                "allocation": selection.diagnostics,
+                "fallback": fallback,
+                "routing_calls": len(calls),
+                "calls": calls,
+                "seconds": {
+                    "embedding_and_scoring": scored_at - started,
+                    "routing": routed_at - scored_at,
+                    "allocation": finished - routed_at,
+                    "retrieval": finished - started,
+                },
+                "entity_filter_size": materialization["entity_filter_size"],
             },
         }

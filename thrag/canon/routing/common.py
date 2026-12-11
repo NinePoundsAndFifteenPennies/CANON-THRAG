@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -17,12 +17,13 @@ from canon.hierarchy import HierarchyArtifacts
 class RouteScores:
     topics: dict[str, float]
     paths: dict[Branch, float]
+    provenance: dict[Branch, str] = field(default_factory=dict)
 
 
 def activation_scores(
     context: QueryContext, hierarchy: HierarchyArtifacts, config: CanonConfig,
 ) -> RouteScores:
-    semantic = hierarchy.semantic_scores(context.vector)
+    semantic = hierarchy.semantic_scores(context)
     paths: dict[Branch, float] = {}
     topics: dict[str, float] = {}
     weight = config.activation_label_weight

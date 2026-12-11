@@ -15,6 +15,7 @@ def choose_chunks(
     indices: list[int], scores: dict[int, float], paths: list[Branch], store: EvidenceStore,
     hierarchy: HierarchyArtifacts, k2: int, coverage_weight: float, score_scale: float,
     *, raw_scores: dict[int, float] | None = None, anchor_fraction: float = 0.5,
+    route_scores: dict[Branch, float] | None = None,
     diagnostics: dict[str, Any] | None = None,
 ) -> tuple[list[str], set[int], int]:
     raw_scores = scores if raw_scores is None else raw_scores
@@ -38,6 +39,14 @@ def choose_chunks(
             for path in selected_paths.intersection(hierarchy.occurrence_paths[occurrence.id]):
                 support[chunk][path] = max(support[chunk].get(path, 0.0), quality)
                 branch_strength[path] = max(branch_strength[path], max(0.0, min(1.0, raw_scores[index])))
+
+    if route_scores:
+        peak_route = max((max(0.0, float(route_scores.get(path, 0.0))) for path in branch_strength), default=0.0)
+        if peak_route > 0.0:
+            for path in list(branch_strength):
+                prior = 0.5 + 0.5 * (max(0.0, float(route_scores.get(path, 0.0))) / peak_route)
+                branch_strength[path] *= prior
+
     total_strength = sum(branch_strength.values())
     weights = {path: strength / total_strength for path, strength in branch_strength.items()} if total_strength else {}
     chosen: list[str] = []

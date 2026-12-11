@@ -26,7 +26,9 @@ class Allocator:
                 indices, scores, routing.paths, self.store, self.hierarchy, k2,
                 self.config.coverage_weight, 1 + (self.config.bridge_weight if self.config.bridge else 0),
                 raw_scores={index: float(context.sentence_scores[index]) for index in indices},
-                anchor_fraction=self.config.coverage_anchor_fraction, diagnostics=coverage_diagnostics,
+                anchor_fraction=self.config.coverage_anchor_fraction,
+                route_scores=routing.scores,
+                diagnostics=coverage_diagnostics,
             )
             selected = set(mandatory)
             for index in ranked:

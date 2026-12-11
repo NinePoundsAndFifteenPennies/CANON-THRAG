@@ -48,6 +48,7 @@ class RoutingResult:
     paths: list[Branch]
     scores: dict[Branch, float] = field(default_factory=dict)
     diagnostics: dict[str, Any] = field(default_factory=dict)
+    provenance: dict[Branch, str] = field(default_factory=dict)
 
 
 @dataclass

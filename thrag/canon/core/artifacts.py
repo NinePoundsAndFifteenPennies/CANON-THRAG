@@ -1,4 +1,4 @@
-"""Prepared artifacts keyed separately by extraction, embedding, and hierarchy."""
+"""Prepared artifacts keyed separately by extraction, embedding, and routing index."""
 
 from __future__ import annotations
 
@@ -8,16 +8,17 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from time import perf_counter
 from typing import Any, Iterator
-from urllib.parse import quote
 
 import numpy as np
 
 from canon.core.config import CanonConfig
 from canon.core.evidence import EvidenceStore
-from canon.core.io import atomic_array, atomic_json, digest, file_digest, read_json
-from canon.hierarchy import HierarchyArtifacts, build_hierarchy
+from canon.core.io import atomic_json, digest, file_digest, read_json
+from canon.hierarchy import HierarchyArtifacts, build_hierarchy, index_artifact_files
+from canon.hierarchy.source_order import occurrence_order
 
 SCHEMA_VERSION = 1
+INDEX_SCHEMA_VERSION = 1
 EVIDENCE_FILES = ("sentences.json", "vocabulary.json", "sentences.npy", "vocabulary.npy")
 
 
@@ -125,47 +126,34 @@ def prepare_artifacts(runtime: Any, method: CanonConfig, encoder: Any, force: bo
             finish_cache(evidence_dir, inputs, EVIDENCE_FILES, perf_counter() - started)
     else:
         store = EvidenceStore.load(evidence_dir, chunk_map)
-    from canon.core.sentence_views import build_sentence_vectors
-    from canon.hierarchy.enrich import distill_branches
-    from canon.hierarchy.source_order import occurrence_order
 
-    hierarchy_dir = evidence_dir / ("routing-index-" + quote(runtime.default_model, safe=""))
-    index_file = hierarchy_dir / "hierarchy.json"
-    with artifact_lock(hierarchy_dir):
-        if force or not index_file.is_file():
-            if force:
-                index_file.unlink(missing_ok=True)
+    hierarchy_sources = sorted((root / "canon/hierarchy").glob("*.py"))
+    index_inputs = {
+        "schema": INDEX_SCHEMA_VERSION,
+        "evidence": digest(inputs),
+        "enriched": method.index,
+        "source": source_fingerprint(hierarchy_sources, root),
+    }
+    mode_tag = "enriched" if method.index else "basic"
+    hierarchy_dir = evidence_dir / f"routing-index-{mode_tag}-{digest(index_inputs)[:16]}"
+    index_files = index_artifact_files(method.index)
+    if force or not valid_cache(hierarchy_dir, index_inputs, index_files):
+        with artifact_lock(hierarchy_dir):
+            started = perf_counter()
             order = occurrence_order(read_json(graph_path))
-            hierarchy = build_hierarchy(
-                store, encoder, lambda rows: distill_branches(runtime, hierarchy_dir, rows, force=force),
-                source_order=order,
-            )
+            hierarchy = build_hierarchy(store, encoder, enriched=method.index, source_order=order)
             hierarchy.save(hierarchy_dir)
-        else:
-            hierarchy = HierarchyArtifacts.load(hierarchy_dir, store)
-        index_revision = index_file.stat().st_mtime_ns
-
-    view = method.sentence_view
-    sentence_vectors = store.vectors
-    view_revision = None
-    if view != "raw":
-        view_dir = (hierarchy_dir if view == "llm" else evidence_dir) / ("sentences-" + view)
-        matrix_file = view_dir / "vectors.npy"
-        with artifact_lock(view_dir):
-            if force or not matrix_file.is_file():
-                if force:
-                    matrix_file.unlink(missing_ok=True)
-                vectors = build_sentence_vectors(store, encoder, view, runtime, view_dir, force=force)
-                atomic_array(matrix_file, vectors)
-                del vectors
-            sentence_vectors = np.load(matrix_file, mmap_mode="r")
-            if sentence_vectors.shape != store.vectors.shape:
-                raise ValueError(f"Sentence view is misaligned: {matrix_file}")
-            view_revision = matrix_file.stat().st_mtime_ns
+            finish_cache(hierarchy_dir, index_inputs, index_files, perf_counter() - started)
+    else:
+        hierarchy = HierarchyArtifacts.load(hierarchy_dir, store)
 
     return PreparedArtifacts(store, hierarchy, evidence_dir, hierarchy_dir, {
-        "evidence": inputs, "evidence_path": str(evidence_dir), "hierarchy_path": str(hierarchy_dir),
+        "evidence": inputs,
+        "evidence_path": str(evidence_dir),
+        "hierarchy_path": str(hierarchy_dir),
         "evidence_content": read_json(evidence_dir / "manifest.json")["files"],
-        "hierarchy_content": {"model": runtime.default_model, "built_ns": index_revision},
-        "sentence_view": {"mode": view, "built_ns": view_revision},
-    }, sentence_vectors)
+        "hierarchy_content": {
+            "enriched": method.index,
+            "files": read_json(hierarchy_dir / "manifest.json")["files"],
+        },
+    }, hierarchy.sentence_vectors)

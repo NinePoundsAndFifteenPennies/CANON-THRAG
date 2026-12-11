@@ -18,7 +18,7 @@ def parse_bool(value: str) -> bool:
 
 @dataclass(frozen=True)
 class CanonConfig:
-    sentence_view: str = "raw"
+    index: bool = True
     routing: str = "hybrid"
     bridge: bool = True
     balance: bool = True
@@ -42,14 +42,13 @@ class CanonConfig:
     coverage_anchor_fraction: float = 0.50
 
     def __post_init__(self) -> None:
-        for name, allowed in {
-            "sentence_view": {"raw", "triple", "llm"},
-            "routing": {"baseline", "a", "b", "hybrid"},
-        }.items():
-            if getattr(self, name) not in allowed:
-                raise ValueError(f"CANON_{name.upper()} must be one of {sorted(allowed)}")
+        allowed_routing = {"baseline", "a", "b", "hybrid"}
+        if self.routing not in allowed_routing:
+            raise ValueError(f"CANON_ROUTING must be one of {sorted(allowed_routing)}")
         for field in fields(self):
             value = getattr(self, field.name)
+            if type(field.default) is bool and not isinstance(value, bool):
+                raise ValueError(f"CANON_{field.name.upper()} must be a boolean")
             if isinstance(value, float) and not math.isfinite(value):
                 raise ValueError(f"CANON_{field.name.upper()} must be finite")
             if type(value) is int:
@@ -84,7 +83,7 @@ class CanonConfig:
     def routing_settings(self) -> dict[str, Any]:
         """Settings that must match when replaying a route for an E ablation."""
         return {key: value for key, value in asdict(self).items() if (
-            key in {"routing", "sentence_view"}
+            key in {"index", "routing"}
             or key.startswith(("seed_", "diffusion_", "activation_", "candidate_", "preview_", "route_"))
             or key in {"bottom_up_weight", "restart"}
         )}

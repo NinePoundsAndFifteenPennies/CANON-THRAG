@@ -213,8 +213,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     method = CanonConfig.from_env(**overrides)
     encoder = get_cpu_e5_encoder(runtime.e5_model_path, runtime.e5_batch_size, runtime.e5_max_length)
     prepared = prepare_artifacts(runtime, method, encoder, force=args.force and "prepare" in args.steps)
-    print(f"Evidence artifacts: {prepared.evidence_dir}\nRouting index: {prepared.hierarchy_dir}\n"
-          f"Sentence view: {method.sentence_view}", flush=True)
+    print(f"Evidence artifacts: {prepared.evidence_dir}\nRouting index: {prepared.hierarchy_dir} "
+          f"(enriched={method.index})", flush=True)
     steps = [step for step in STEPS if step in args.steps and step != "prepare"]
     if not steps:
         return {"prepared": True}
@@ -284,7 +284,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--run-id", type=safe_name)
     parser.add_argument("--routing-from", type=Path, help="Reuse per-question routes from the same index and router")
     parser.add_argument("--force", action="store_true", help="Repeat selected stages. Include prepare to rebuild the offline index.")
-    parser.add_argument("--sentence-view", choices=("raw", "triple", "llm"), help="Evidence text used for retrieval encoding")
+    parser.add_argument("--index", type=parse_bool, metavar="on|off", help="Zero-LLM routing-oriented enriched index")
     parser.add_argument("--routing", choices=("baseline", "a", "b", "hybrid"))
     for name in ("bridge", "balance"):
         parser.add_argument(f"--{name}", type=parse_bool, metavar="on|off")

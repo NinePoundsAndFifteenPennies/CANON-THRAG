@@ -1,4 +1,4 @@
-"""One-hop bonuses from actual fact endpoints, never sentence-level Cartesian products."""
+"""One-hop bonuses from actual fact endpoints, reinforced by diffusion bridge provenance."""
 
 from __future__ import annotations
 
@@ -41,6 +41,34 @@ def bridge_scores(
                     continue
                 degree = len(store.entity_neighbors[entity])
                 support[entity].append((index, strength / math.log2(2 + degree), subtopics))
+
+    # Reinforce cross-hop bridge entities tracked by Diffusion A if top-N raw anchors missed them.
+    if routing.provenance:
+        provenance_entities = {
+            ent for ent in routing.provenance.values()
+            if ent not in support
+            and not any(_words(name).strip() and _words(name) in query for name in store.entity_labels[ent])
+        }
+        if provenance_entities:
+            candidate_set = set(indices)
+            for ent in sorted(provenance_entities):
+                ent_indices = [idx for idx in store.entity_to_indices.get(ent, ()) if idx in candidate_set]
+                if not ent_indices:
+                    continue
+                best_idx = min(ent_indices, key=lambda idx: (-scores[idx], store.records[idx].id))
+                strength = max(0.0, min(1.0, scores[best_idx]))
+                if strength <= 0.0:
+                    continue
+                seed_subs = frozenset(
+                    path[1]
+                    for occ in store.records[best_idx].occurrences
+                    if ent in (occ.source_id, occ.target_id)
+                    for path in selected.intersection(hierarchy.occurrence_paths[occ.id])
+                )
+                if seed_subs:
+                    degree = len(store.entity_neighbors[ent])
+                    support[ent].append((best_idx, 0.85 * strength / math.log2(2 + degree), seed_subs))
+
     for index in indices:
         bonus = 0.0
         for occurrence in store.records[index].occurrences:

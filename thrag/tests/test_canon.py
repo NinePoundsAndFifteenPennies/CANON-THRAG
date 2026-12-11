@@ -17,12 +17,12 @@ from canon.core.config import CanonConfig
 from canon.core.contracts import QueryContext, RoutingResult
 from canon.core.evidence import EvidenceStore
 from canon.core.io import atomic_json, unit_rows
-from canon.core.sentence_views import build_sentence_vectors
 from canon.core.telemetry import MeteredClient, record_calls
-from canon.hierarchy import build_hierarchy
-from canon.hierarchy.builder import HierarchyArtifacts
+from canon.hierarchy import HierarchyArtifacts, build_hierarchy
+from canon.hierarchy.channels import branch_node_id
+from canon.hierarchy.encoding import anchor_texts_for_store
 from canon.hierarchy.source_order import occurrence_order
-from canon.pipeline import load_questions, run_questions
+from canon.pipeline import build_parser, load_questions, run_questions
 from canon.retriever import CanonRetriever
 from canon.routing.baseline import BaselineRouter
 from canon.routing.diffusion import DiffusionRouter
@@ -34,12 +34,22 @@ from canon.routing.replay import ReplayOnlyRouter, RoutingReplay
 class Encoder:
     def __init__(self, values=None):
         self.values = values or {}
+        self.passage_calls = []
+
+    def _lookup(self, text: str):
+        if text in self.values:
+            return self.values[text]
+        for key, vec in self.values.items():
+            if key and key in text:
+                return vec
+        return [1.0, 0.0, 0.0]
 
     def encode_passages(self, texts, show_progress=False):
-        return unit_rows(np.asarray([self.values.get(text, [1.0, 0.0, 0.0]) for text in texts]))
+        self.passage_calls.append(list(texts))
+        return unit_rows(np.asarray([self._lookup(text) for text in texts]))
 
     def encode_queries(self, texts):
-        return self.encode_passages(texts)
+        return unit_rows(np.asarray([self._lookup(text) for text in texts]))
 
 
 def fact(source, target, sentence, topic="Research", subtopic="Methods", object_topic=None, object_subtopic=None):
@@ -56,16 +66,12 @@ def make_store(chunks, values=None):
     return EvidenceStore.build(blocks, chunk_map, Encoder(values))
 
 
-def make_hierarchy(store, *, source_order=None):
-    def profiles(rows):
-        return {row["id"]: {"synopsis": row["evidence"][0], "aspects": [row["topic"], row["subtopic"]]}
-                for row in rows}
-
-    return build_hierarchy(store, Encoder(), profiles, source_order=source_order)
+def make_hierarchy(store, values=None, *, enriched=True, source_order=None):
+    return build_hierarchy(store, Encoder(values), enriched=enriched, source_order=source_order)
 
 
 def method(**kwargs):
-    return replace(CanonConfig(routing="a", bridge=False, balance=False), **kwargs)
+    return replace(CanonConfig(index=True, routing="a", bridge=False, balance=False), **kwargs)
 
 
 def runtime(**kwargs):
@@ -79,12 +85,17 @@ def runtime(**kwargs):
     return SimpleNamespace(**values)
 
 
-def query(store, scores=None, text="Which fact?"):
-    return QueryContext(text, np.asarray([1, 0, 0], dtype=np.float32), np.asarray(scores if scores is not None else [1.0] * len(store.records)))
+def query(store, scores=None, text="Which fact?", vector=None):
+    vec = np.asarray([1, 0, 0] if vector is None else vector, dtype=np.float32)
+    vec = vec / max(float(np.linalg.norm(vec)), 1e-12)
+    return QueryContext(text, vec, np.asarray(scores if scores is not None else [1.0] * len(store.records)))
 
 
 def path_named(hierarchy, topic, subtopic):
-    return next(path for path in hierarchy.branches if hierarchy.nodes[path[0]]["label"] == topic and hierarchy.nodes[path[1]]["label"] == subtopic)
+    return next(
+        path for path in hierarchy.branches
+        if hierarchy.nodes[path[0]]["label"] == topic and hierarchy.nodes[path[1]]["label"] == subtopic
+    )
 
 
 class Tokenizer:
@@ -130,10 +141,10 @@ def test_sentence_keeps_all_fact_endpoints_and_separate_chunk_associations(tmp_p
 
 
 def test_exact_candidate_pool_retains_sentence_below_global_prefix():
-    store = make_store({f"c{i}": [fact(f"A{i}", f"B{i}", f"Sentence {i}", subtopic=f"Branch {i}")] for i in range(12)})
+    store = make_store({f"c{i}": [fact(f"A{i}", f"B{i}", f"A{i} linked B{i}", subtopic=f"Branch {i}")] for i in range(12)})
     config = method()
     hierarchy = make_hierarchy(store)
-    desired = next(index for index, record in enumerate(store.records) if record.sentence == "Sentence 9")
+    desired = next(index for index, record in enumerate(store.records) if record.sentence == "A9 linked B9")
     scores = np.ones(len(store.records))
     scores[desired] = 0.01
     indices = store.candidates({"entity_a9"})
@@ -142,80 +153,174 @@ def test_exact_candidate_pool_retains_sentence_below_global_prefix():
     assert result.chunks == ["c9"]
 
 
-def test_shared_subtopic_keeps_path_evidence_and_uses_the_best_probe():
-    vectors = {label: [0, 1, 0] for label in ("Biology", "Film", "Adaptation", "Overview", "Miss")}
-    store = make_store({"bio": [fact("Species", "Trait", "Evolution", "Biology", "Adaptation")],
-                        "film": [fact("Novel", "Movie", "Screenplay", "Film", "Adaptation")]}, vectors)
+def test_anchor_encoding_backfills_pronoun_sentences_without_llm_and_fuses_lexical_match():
+    explicit = "Ada Lovelace published notes in 1843."
+    pronominal = "She joined the board in 2023."
+    vectors = {
+        explicit: [0.0, 1.0, 0.0],
+        pronominal: [0.0, 1.0, 0.0],
+        "Mira Murati - related_to - OpenAI Board": [1.0, 0.0, 0.0],
+        "Who joined the OpenAI Board in 2023?": [1.0, 0.0, 0.0],
+    }
+    store = make_store({
+        "c1": [fact("Ada Lovelace", "1843", explicit, "History", "Computing")],
+        "c2": [fact("Mira Murati", "OpenAI Board", pronominal, "Technology", "Leadership")],
+    }, vectors)
+    texts, changed = anchor_texts_for_store(store)
+    explicit_idx = next(i for i, r in enumerate(store.records) if r.sentence == explicit)
+    pronoun_idx = next(i for i, r in enumerate(store.records) if r.sentence == pronominal)
+    assert explicit_idx not in changed
+    assert pronoun_idx in changed
+    assert "Mira Murati" in texts[pronoun_idx]
 
-    def distill(rows):
-        by_topic = {row["topic"]: row for row in rows}
-        assert by_topic["Biology"]["evidence"] == ["Evolution"]
-        assert set(by_topic["Film"]["entities"]) == {"Novel", "Movie"}
-        return {r["id"]: {"synopsis": "Overview", "aspects": ["Hit" if r["topic"] == "Biology" else "Miss", "Miss"]}
-                for r in rows}
+    enc = Encoder(vectors)
+    hierarchy = build_hierarchy(store, enc, enriched=True)
+    # Only the pronominal sentence needed re-encoding.
+    assert len(enc.passage_calls) == 1 and len(enc.passage_calls[0]) == 1
+    retriever = CanonRetriever(store, hierarchy, enc, method(), runtime(top_k1=1, top_k2=1))
+    result = retriever.retrieve("Who joined the OpenAI Board in 2023?", 1, 1)
+    assert result["edges"][0]["sentence"] == pronominal
+    assert result["chunks"] == ["c2"]
 
-    hierarchy = build_hierarchy(store, Encoder(vectors), distill)
-    bio = path_named(hierarchy, "Biology", "Adaptation")
-    film = path_named(hierarchy, "Film", "Adaptation")
+
+def test_adaptive_multi_medoid_sketch_captures_diverse_events_in_same_branch():
+    s1 = "Alpha acquired Beta."
+    s2 = "Gamma sued Delta."
+    s3 = "Epsilon merged with Zeta."
+    vectors = {
+        s1: [1.0, 0.0, 0.0],
+        s2: [0.0, 1.0, 0.0],
+        s3: [0.0, 0.0, 1.0],
+        "Business": [0.5, 0.5, 0.0],
+        "Events": [0.5, 0.5, 0.0],
+    }
+    store = make_store({
+        "c1": [fact("Alpha", "Beta", s1, "Business", "Events")],
+        "c2": [fact("Gamma", "Delta", s2, "Business", "Events")],
+        "c3": [fact("Epsilon", "Zeta", s3, "Business", "Events")],
+    }, vectors)
+    hierarchy = make_hierarchy(store, vectors, enriched=True)
+    assert len(set(hierarchy.medoid_ptr[0].tolist())) == 3
+    q_vec = np.asarray([0.0, 0.0, 1.0], dtype=np.float32)
+    ctx = QueryContext("Epsilon merger", q_vec, hierarchy.sentence_vectors @ q_vec)
+    assert float(hierarchy.semantic_scores(ctx)[0]) > 0.55
+
+
+def test_scoped_hierarchy_isolates_shared_subtopic_entities_while_basic_mode_merges_them(tmp_path):
+    store = make_store({
+        "bio": [fact("Species", "Trait", "Species evolved Trait.", "Biology", "Adaptation")],
+        "film": [fact("Novel", "Movie", "Novel inspired Movie.", "Film", "Adaptation")],
+    })
+    enriched = make_hierarchy(store, enriched=True)
+    basic = make_hierarchy(store, enriched=False)
+    bio = path_named(enriched, "Biology", "Adaptation")
+    film = path_named(enriched, "Film", "Adaptation")
     assert bio[1] == film[1]
-    assert hierarchy.branch_entities[bio] == hierarchy.branch_entities[film]
-    scores = dict(zip(hierarchy.branches, hierarchy.semantic_scores(query(store).vector), strict=True))
-    assert scores[bio] == pytest.approx(1 / 3)
-    assert scores[film] == pytest.approx(0)
+    assert enriched.branch_entities[bio] == frozenset({"entity_species", "entity_trait"})
+    assert enriched.branch_entities[film] == frozenset({"entity_novel", "entity_movie"})
+    assert basic.branch_entities[bio] == basic.branch_entities[film]
+
+    cands_enriched, diag_enriched = enriched.materialize_candidates(RoutingResult([bio]), store)
+    cands_basic, diag_basic = basic.materialize_candidates(RoutingResult([bio]), store)
+    assert len(cands_enriched) == 1 and diag_enriched["scoped_materialization"] is True
+    assert len(cands_basic) == 2 and diag_basic["scoped_materialization"] is False
+
+    enriched.save(tmp_path / "enriched")
+    restored = HierarchyArtifacts.load(tmp_path / "enriched", store)
+    assert restored.enriched is True
+    assert restored.branch_entities[bio] == enriched.branch_entities[bio]
 
 
-def test_sentence_views_rank_original_evidence_and_reuse_chunk_prefixes(tmp_path, monkeypatch):
-    sentence, shared = "She joined the board.", "He graduated."
-    values = {sentence: [0, 1, 0], shared: [0, 1, 0]}
-    encoder = Encoder(values)
-    store = make_store({"board": [fact("Ada", "Board", sentence)], "x": [fact("Evan", "X", shared)],
-                        "y": [fact("Omar", "Y", shared)]}, values)
-    requested = []
-
-    def complete(client, **kwargs):
-        payload = json.loads(kwargs["messages"][1]["content"])
-        requested.append(payload)
-        return completion(json.dumps({"1": {"prefix": "Ada"}}))
-
-    monkeypatch.setattr("canon.core.offline.create_chat_client", lambda _: MagicMock())
-    monkeypatch.setattr("canon.core.offline.get_chat_tokenizer", lambda _: Tokenizer())
-    monkeypatch.setattr("canon.core.offline.create_answer_completion", complete)
-    repeated = next(i for i, record in enumerate(store.records) if record.sentence == shared)
-    for mode in ("triple", "llm", "llm"):
-        vectors = build_sentence_vectors(store, encoder, mode, runtime(), tmp_path, force=False)
-        assert np.array_equal(vectors[repeated], store.vectors[repeated])
-        retriever = CanonRetriever(store, make_hierarchy(store), encoder, method(), runtime(), sentence_vectors=vectors)
-        result = retriever.retrieve("Who joined the board?", 1, 1)
-        assert result["edges"][0]["sentence"] == sentence
-        assert result["chunks"] == ["board"]
-    assert len(requested) == 1
-    assert requested[0]["source_chunk"] == store.chunk_map["board"]
-    assert [row["sentence"] for row in requested[0]["rows"]] == [sentence]
+def test_tri_channel_transitions_include_chunk_cooccurrence_and_entity_aliases():
+    vectors = {
+        "OpenAI": [1.0, 0.0, 0.0],
+        "OpenAI Inc.": [0.99, 0.14, 0.0],
+        "Pixel 7": [1.0, 0.0, 0.0],
+        "Pixel 8": [1.0, 0.0, 0.0],
+    }
+    store = make_store({
+        "c1": [
+            fact("OpenAI", "ChatGPT", "OpenAI released ChatGPT.", "Tech", "Models"),
+            fact("Pixel 7", "Google", "Pixel 7 was built by Google.", "Hardware", "Phones"),
+        ],
+        "c2": [
+            fact("OpenAI Inc.", "Board", "OpenAI Inc. restructured Board.", "Business", "Governance"),
+            fact("Pixel 8", "Google", "Pixel 8 was built by Google.", "Hardware", "Phones"),
+        ],
+    }, vectors)
+    hierarchy = make_hierarchy(store, vectors, enriched=True)
+    b_models = branch_node_id(path_named(hierarchy, "Tech", "Models"))
+    b_phones = branch_node_id(path_named(hierarchy, "Hardware", "Phones"))
+    assert dict(hierarchy.chunk_transitions[b_models]).get(b_phones, 0.0) > 0.0
+    alias_pairs = {(u, v) for u, v, _ in hierarchy.alias_edges}
+    assert tuple(sorted(("entity_openai", "entity_openai_inc."))) in alias_pairs
+    assert tuple(sorted(("entity_pixel_7", "entity_pixel_8"))) not in alias_pairs
 
 
 def test_diffusion_conserves_mass_and_exposes_truncation():
-    store = make_store({"a": [fact("A", "B", "One")], "b": [fact("B", "C", "Two", subtopic="Other")]})
+    store = make_store({
+        "a": [fact("A", "B", "A related_to B.")],
+        "b": [fact("B", "C", "B related_to C.", subtopic="Other")],
+    })
     config = method(bottom_up_weight=1.0, seed_sentences=1, diffusion_iterations=1, diffusion_tolerance=1e-12)
-    hierarchy = make_hierarchy(store)
+    hierarchy = make_hierarchy(store, enriched=True)
     router = DiffusionRouter(store, hierarchy, config, runtime())
-    first, second = (path[1] for path in hierarchy.branches)
-    assert not hierarchy.graph.has_edge(first, second)
-    assert dict(hierarchy.transitions[first])[second] > 0
+    first, second = (branch_node_id(path) for path in hierarchy.branches)
+    assert dict(hierarchy.entity_transitions[first])[second] > 0
     prob = {(router.order[s], router.order[t]): w for s, t, w in zip(router.sources, router.targets, router.weights)}
-    methods = path_named(hierarchy, "Research", "Methods")[1]
+    methods = branch_node_id(path_named(hierarchy, "Research", "Methods"))
     assert prob[methods, "entity_a"] > prob[methods, "entity_b"]
     assert prob["entity_a", methods] > prob["entity_b", first] + prob["entity_b", second]
     assert prob[first, second] > 0
     assert router.seeds(query(store)).sum() == pytest.approx(1.0)
     outgoing = np.bincount(router.sources, weights=router.weights, minlength=len(router.order))
     assert np.allclose(outgoing[~router.dangling], 1)
-    _scores, diagnostics = router.score(query(store))
+    scores, diagnostics = router.score(query(store, text="Tell me about A"))
     assert diagnostics["iterations"] == 1
     assert diagnostics["converged"] is False
+    assert scores.provenance.get(path_named(hierarchy, "Research", "Other")) == "entity_b"
+
+
+def test_hybrid_surfaces_dual_slot_bridge_preview_on_second_hop_card(monkeypatch):
+    monkeypatch.setattr("canon.routing.preview.get_chat_tokenizer", lambda path: Tokenizer())
+    s_hop1 = "Beloved was written by Toni Morrison."
+    s_hop2 = "She was born in Lorain."
+    s_decoy = "Another author was born in Paris."
+    vectors = {
+        s_hop1: [1.0, 0.0, 0.0],
+        s_decoy: [0.8, 0.6, 0.0],
+        s_hop2: [0.1, 0.99, 0.0],
+        "Toni Morrison - related_to - Lorain": [0.1, 0.99, 0.0],
+    }
+    store = make_store({
+        "c1": [fact("Beloved", "Toni Morrison", s_hop1, "Literature", "Authorship")],
+        "c2": [
+            fact("Toni Morrison", "Lorain", s_hop2, "Biography", "Birthplaces"),
+            fact("Other Author", "Paris", s_decoy, "Biography", "Birthplaces"),
+        ],
+    }, vectors)
+    hierarchy = make_hierarchy(store, vectors, enriched=True)
+    client = client_for('{"paths":[1,2]}')
+    ctx = query(
+        store,
+        scores=[
+            0.95 if r.sentence == s_hop1 else (0.70 if r.sentence == s_decoy else 0.30)
+            for r in store.records
+        ],
+        text="In which city was the author of Beloved born?",
+        vector=[1.0, 0.0, 0.0],
+    )
+    result = HybridRouter(store, hierarchy, method(routing="hybrid", preview_sentence_tokens=80), runtime(), client).route(ctx)
+    assert result.diagnostics["bridge_preview_cards"] >= 1
+    payload = json.loads(client.chat.completions.create.call_args.kwargs["messages"][1]["content"].split("\n", 1)[1])
+    bio_cards = [card for topic in payload["topics"] if topic["topic"] == "Biography" for card in topic["paths"]]
+    assert len(bio_cards) == 1
+    assert "Toni Morrison" in bio_cards[0].get("bridge", "")
+    assert "Lorain" in bio_cards[0].get("bridge", "")
 
 
 def test_a_uses_the_prepared_index_without_online_chat():
-    store = make_store({"a": [fact("A", "B", "One")]})
+    store = make_store({"a": [fact("A", "B", "A linked B.")]})
     config = method()
     retriever = CanonRetriever(store, make_hierarchy(store), Encoder(), config, runtime(), client=None)
     result = retriever.retrieve("Question")
@@ -225,8 +330,8 @@ def test_a_uses_the_prepared_index_without_online_chat():
 
 def test_b_uses_one_joint_call_and_validates_path_ids(monkeypatch):
     monkeypatch.setattr("canon.routing.preview.get_chat_tokenizer", lambda path: Tokenizer())
-    store = make_store({"a": [fact("A", "B", "One", "Biology", "History")],
-                        "b": [fact("C", "D", "Two", "Film", "History")]})
+    store = make_store({"a": [fact("A", "B", "A linked B.", "Biology", "History")],
+                        "b": [fact("C", "D", "C linked D.", "Film", "History")]})
     config = method(routing="b")
     hierarchy = make_hierarchy(store)
     client = client_for('{"paths":[2]}')
@@ -238,7 +343,7 @@ def test_b_uses_one_joint_call_and_validates_path_ids(monkeypatch):
     payload = json.loads(client.chat.completions.create.call_args.kwargs["messages"][1]["content"].split("\n", 1)[1])
     selected_topic = next(topic for topic in payload["topics"] if any(card["id"] == 2 for card in topic["paths"]))
     assert hierarchy.nodes[result["paths"][0]["topic_id"]]["label"] == selected_topic["topic"]
-    assert all(card["preview"] and card["synopsis"] for topic in payload["topics"] for card in topic["paths"])
+    assert all(card["preview"] for topic in payload["topics"] for card in topic["paths"])
 
 
 def test_preview_failures_have_finite_budget_and_deterministic_fallback(monkeypatch):
@@ -484,7 +589,7 @@ def test_half_budget_protects_raw_relevance_and_keeps_k1_k2_limits():
 
 
 def test_route_replay_is_per_question_and_makes_no_routing_call(tmp_path):
-    store = make_store({"a": [fact("A", "B", "One")]})
+    store = make_store({"a": [fact("A", "B", "One")], "b": [fact("B", "C", "Two", subtopic="Other")]})
     config = method()
     hierarchy = make_hierarchy(store)
     topic, subtopic = hierarchy.branches[0]
@@ -492,7 +597,7 @@ def test_route_replay_is_per_question_and_makes_no_routing_call(tmp_path):
     atomic_json(tmp_path / "manifest.json", {"fingerprint": "source", "identity": {"routing_signature": "signature"}})
     atomic_json(tmp_path / "generate_short/questions/000000.json", {
         **question, "run_fingerprint": "source", "status": "ok", "result": "Not used by replay",
-        "retrieval": {"paths": [{"topic_id": topic, "subtopic_id": subtopic, "score": 1.0}],
+        "retrieval": {"paths": [{"topic_id": topic, "subtopic_id": subtopic, "score": 1.0, "bridge_entity": "entity_b"}],
                       "diagnostics": {"routing": {"mode": "a"}, "routing_calls": 0}},
     })
     replay = RoutingReplay(tmp_path, "signature")
@@ -501,6 +606,7 @@ def test_route_replay_is_per_question_and_makes_no_routing_call(tmp_path):
     result = fixed.retrieve(question["query"])
     assert result["diagnostics"]["routing_calls"] == 0
     assert result["diagnostics"]["routing"]["replayed"] is True
+    assert replay.load(question).provenance[(topic, subtopic)] == "entity_b"
     assert isinstance(base.router, ReplayOnlyRouter)
     with pytest.raises(ValueError, match="matching question"):
         replay.load({**question, "qid": "another-question"})
@@ -537,10 +643,13 @@ def test_failed_replay_cannot_reuse_previous_questions_retrieval(tmp_path, monke
     assert rag.answer.call_count == 1
 
 
-def test_e_switches_do_not_change_routing_replay_settings():
+def test_e_switches_do_not_change_routing_replay_settings_while_index_switch_does():
     base = CanonConfig()
     changed = replace(base, bridge=False, balance=False, coverage_weight=0.1, coverage_anchor_fraction=0.0)
     assert base.routing_settings() == changed.routing_settings()
+    assert base.routing_settings() != replace(base, index=False).routing_settings()
+    parsed = build_parser().parse_args(["--dataset", "multihop_1000", "--index", "off", "--routing", "hybrid"])
+    assert parsed.index is False and parsed.routing == "hybrid"
 
 
 def test_null_queries_remain_regular_questions(tmp_path):

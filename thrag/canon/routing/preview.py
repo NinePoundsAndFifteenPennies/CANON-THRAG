@@ -1,4 +1,4 @@
-"""B's evidence cards and one joint path selection; A is an optional caller."""
+"""B's dual-slot provenance/evidence cards and one joint path selection; A is an optional caller."""
 
 from __future__ import annotations
 
@@ -22,10 +22,17 @@ class PreviewSelector:
     def __init__(self, store: EvidenceStore, hierarchy: HierarchyArtifacts, config: CanonConfig, runtime: Any, client: Any) -> None:
         self.store, self.hierarchy, self.config, self.runtime, self.client = store, hierarchy, config, runtime, client
 
-    def _cards(self, context: QueryContext, paths: list[Branch], tokenizer: Any) -> list[dict[str, Any]]:
-        cards = []
+    def _cards(
+        self,
+        context: QueryContext,
+        paths: list[Branch],
+        tokenizer: Any,
+        provenance: dict[Branch, str],
+    ) -> tuple[list[dict[str, Any]], int]:
+        cards: list[dict[str, Any]] = []
         previews: dict[int, list[int]] = {}
         text_budget = self.config.preview_sentence_tokens
+        bridge_cards = 0
         for number, path in enumerate(paths, start=1):
             indices = self.hierarchy.branch_sentences[path]
             best = min(indices, key=lambda index: (-float(context.sentence_scores[index]), self.store.records[index].id))
@@ -35,18 +42,45 @@ class PreviewSelector:
                 if path in self.hierarchy.occurrence_paths[occurrence.id]
                 for name in (occurrence.source, occurrence.target)
             }
-            matched = sorted(names, key=lambda name: (-float(self.store.text_vector(name) @ context.vector), name))[:self.config.preview_entities]
+            matched = sorted(
+                names,
+                key=lambda name: (-float(self.store.text_vector(name) @ context.vector), name),
+            )[:self.config.preview_entities]
             if best not in previews:
                 previews[best] = tokenizer.encode(record.sentence)[:text_budget]
-            synopsis = tokenizer.encode(self.hierarchy.branch_synopses[path])[:text_budget // 2]
-            cards.append({
-                "id": number, "topic": self.hierarchy.nodes[path[0]]["label"],
-                "topic_id": path[0], "subtopic": self.hierarchy.nodes[path[1]]["label"],
-                "entities": matched, "evidence_cosine": round(float(context.sentence_scores[best]), 6),
-                "synopsis": tokenizer.decode(synopsis),
-                "preview": tokenizer.decode(previews[best][:text_budget - len(synopsis)]),
-            })
-        return cards
+
+            bridge_slot = None
+            bridge_eid = provenance.get(path) if self.hierarchy.enriched else None
+            if bridge_eid and bridge_eid not in record.entity_ids:
+                raw_bridge = self.hierarchy.format_bridge_slot(self.store, path, bridge_eid)
+                if raw_bridge:
+                    bridge_tokens = tokenizer.encode(raw_bridge)[:max(1, text_budget // 2)]
+                    bridge_slot = tokenizer.decode(bridge_tokens)
+                    bridge_label = min(self.store.entity_labels[bridge_eid])
+                    if bridge_label not in matched:
+                        matched = [bridge_label, *matched][:max(1, self.config.preview_entities)]
+
+            if bridge_slot is not None:
+                bridge_cards += 1
+                used = len(tokenizer.encode(bridge_slot))
+                direct_budget = max(1, text_budget - used)
+                preview_text = tokenizer.decode(previews[best][:direct_budget])
+            else:
+                preview_text = tokenizer.decode(previews[best][:text_budget])
+
+            card: dict[str, Any] = {
+                "id": number,
+                "topic": self.hierarchy.nodes[path[0]]["label"],
+                "topic_id": path[0],
+                "subtopic": self.hierarchy.nodes[path[1]]["label"],
+                "entities": matched,
+                "evidence_cosine": round(float(context.sentence_scores[best]), 6),
+                "preview": preview_text,
+            }
+            if bridge_slot is not None:
+                card["bridge"] = bridge_slot
+            cards.append(card)
+        return cards, bridge_cards
 
     def select(self, context: QueryContext, scores: RouteScores, mode: str, diagnostics: dict[str, Any]) -> RoutingResult:
         topic_limit, subtopic_limit = limits(self.runtime)
@@ -57,7 +91,7 @@ class PreviewSelector:
         if not paths:
             return RoutingResult([], diagnostics={"mode": mode, "fallback": "no_paths", **diagnostics})
         tokenizer = get_chat_tokenizer(self.runtime.chat_tokenizer_path)
-        cards = self._cards(context, paths, tokenizer)
+        cards, bridge_cards = self._cards(context, paths, tokenizer, scores.provenance)
         # Compact parent IDs are prompt-local and map back to exact graph paths.
         topic_numbers = {node: index for index, node in enumerate(dict.fromkeys(path[0] for path in paths), start=1)}
         for card, path in zip(cards, paths, strict=True):
@@ -103,13 +137,20 @@ class PreviewSelector:
             if best == 0:
                 raise ValueError("Question and one evidence card exceed the routing input budget")
             cards, paths = cards[:best], paths[:best]
+            bridge_cards = sum("bridge" in card for card in cards)
             measured = budget(cards)
         messages, input_tokens, output_budget, max_choices, _fits = measured
         diagnostics = {
-            **diagnostics, "mode": mode, "candidate_paths": original_count, "prompt_paths": len(paths),
-            "input_tokens_estimate": input_tokens, "output_token_budget": output_budget,
-            "previews_removed": False, "retained_previews": len(cards),
-            "candidate_format": "branch_synopsis_and_evidence",
+            **diagnostics,
+            "mode": mode,
+            "candidate_paths": original_count,
+            "prompt_paths": len(paths),
+            "input_tokens_estimate": input_tokens,
+            "output_token_budget": output_budget,
+            "previews_removed": False,
+            "retained_previews": len(cards),
+            "bridge_preview_cards": bridge_cards,
+            "candidate_format": "dual_slot_provenance_evidence" if self.hierarchy.enriched else "direct_evidence",
         }
         schema = {
             "type": "object", "properties": {"paths": {
@@ -140,9 +181,10 @@ class PreviewSelector:
                 counts = Counter(topic for topic, _ in selected)
                 if len(counts) > topic_limit or any(count > subtopic_limit for count in counts.values()):
                     raise ValueError("Path selection exceeded a topic/subtopic budget")
+                selected_prov = {path: scores.provenance[path] for path in selected if path in scores.provenance}
                 return RoutingResult(selected, path_scores(selected, scores), {
                     **diagnostics, "attempts": attempt, "failures": failures, "fallback": None,
-                })
+                }, selected_prov)
             except Exception as exc:
                 if isinstance(exc, APIStatusError) and exc.status_code < 500 and exc.status_code not in {408, 409, 429}:
                     raise
@@ -150,9 +192,10 @@ class PreviewSelector:
                 if attempt < attempts:
                     time.sleep(max(0.0, self.runtime.retry_backoff) * 2 ** (attempt - 1))
         selected = bounded_paths(paths, topic_limit, subtopic_limit)
+        selected_prov = {path: scores.provenance[path] for path in selected if path in scores.provenance}
         return RoutingResult(selected, path_scores(selected, scores), {
             **diagnostics, "attempts": attempts, "failures": failures, "fallback": "candidate_scores",
-        })
+        }, selected_prov)
 
 
 class EvidencePreviewRouter:
