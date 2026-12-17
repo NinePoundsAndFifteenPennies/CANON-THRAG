@@ -12,6 +12,7 @@ import pytest
 
 from canon.allocation import Allocator
 from canon.allocation.bridge import bridge_scores
+from canon.allocation.materialize import materialize_subgraph
 from canon.core.artifacts import finish_cache, valid_cache
 from canon.core.config import CanonConfig
 from canon.core.contracts import QueryContext, RoutingResult
@@ -645,11 +646,109 @@ def test_failed_replay_cannot_reuse_previous_questions_retrieval(tmp_path, monke
 
 def test_e_switches_do_not_change_routing_replay_settings_while_index_switch_does():
     base = CanonConfig()
-    changed = replace(base, bridge=False, balance=False, coverage_weight=0.1, coverage_anchor_fraction=0.0)
+    assert base.bridge is False and base.balance is True
+    changed = replace(base, bridge=not base.bridge, balance=not base.balance, coverage_weight=0.1, coverage_anchor_fraction=0.0)
     assert base.routing_settings() == changed.routing_settings()
     assert base.routing_settings() != replace(base, index=False).routing_settings()
     parsed = build_parser().parse_args(["--dataset", "multihop_1000", "--index", "off", "--routing", "hybrid"])
     assert parsed.index is False and parsed.routing == "hybrid"
+
+
+def test_tier2_materialization_rescues_high_degree_named_entity_and_filters_generic_noise():
+    # Build >13 branches touching 'Taylor Swift' and generic noise 'last week' so deg > 12.
+    chunks = {
+        f"noise_{i}": [
+            fact("Taylor Swift", f"Venue{i}", f"Taylor Swift performed at Venue{i}.", f"Music{i}", "Tour"),
+            fact("last week", f"Event{i}", f"It happened last week at Event{i}.", f"News{i}", "Report"),
+        ]
+        for i in range(15)
+    }
+    chunks["hop1"] = [fact("Taylor Swift", "Travis Kelce", "Taylor Swift attended with Travis Kelce.", "Entertainment", "Couples")]
+    chunks["hop2_target"] = [fact("Travis Kelce", "Chiefs", "Travis Kelce plays tight end for Chiefs.", "Sports", "Roster")]
+    chunks["tier1_filler_a"] = [fact("CoupleA", "StoryA", "CoupleA appeared in StoryA.", "Entertainment", "Couples")]
+    chunks["tier1_filler_b"] = [fact("CoupleB", "StoryB", "CoupleB appeared in StoryB.", "Entertainment", "Couples")]
+    store = make_store(chunks)
+    hierarchy = make_hierarchy(store, enriched=True)
+
+    selected_path = path_named(hierarchy, "Entertainment", "Couples")
+    assert hierarchy.entity_branch_degree["entity_taylor_swift"] > 12
+    assert hierarchy.entity_branch_degree["entity_last_week"] > 12
+
+    raw_by_chunk = {
+        "hop1": 0.92,
+        "hop2_target": 0.78,
+        "tier1_filler_a": 0.70,
+        "tier1_filler_b": 0.69,
+    }
+    scores_vec = np.asarray([
+        raw_by_chunk.get(rec.occurrences[0].chunk_id, 0.20)
+        for rec in store.records
+    ])
+    ctx = query(store, scores_vec, text="What team does Taylor Swift's partner play for?")
+    routing = RoutingResult([selected_path], {selected_path: 1.0}, {"mode": "hybrid"})
+
+    cands, mat = materialize_subgraph(ctx, routing, hierarchy, store, routing_mode="hybrid")
+    cand_entities = {e for idx in cands for e in store.records[idx].entity_ids}
+    assert "entity_taylor_swift" in cand_entities
+    assert "entity_travis_kelce" in cand_entities
+    assert not any(
+        store.records[idx].occurrences[0].chunk_id.startswith("noise_")
+        and "last_week" in store.records[idx].occurrences[0].source_id
+        for idx in cands
+    )
+    assert mat["scoped_materialization"] is True and mat["tier2_sentences"] > 0
+
+    selection = Allocator(store, hierarchy, method(routing="hybrid", bridge=False, balance=True)).select(
+        ctx, routing, cands, k1=3, k2=2,
+    )
+    assert selection.chunks == ["hop1", "hop2_target"]
+    assert selection.diagnostics["active_coverage_paths"] == 1
+
+
+def test_baseline_router_reads_gexf_and_uses_unscoped_subtopics_with_enriched_index(tmp_path, monkeypatch):
+    from index.json_to_gexf import convert_json_to_gexf
+
+    pronominal_target = "It acquired DeepMind in 2014."
+    vectors = {
+        "Finance mention of Acme.": [0.4, 0.9, 0.0],
+        "Google": [1.0, 0.0, 0.0],
+        pronominal_target: [0.1, 0.99, 0.0],
+        "Who acquired DeepMind in 2014?": [1.0, 0.0, 0.0],
+    }
+    blocks = [
+        {"chunk_id": "c_fin", "content": "Finance text", "triples": [
+            fact("Acme", "Stocks", "Finance mention of Acme.", "Finance", "Company"),
+        ]},
+        {"chunk_id": "c_tech", "content": "Tech text", "triples": [
+            fact("Google", "DeepMind", pronominal_target, "Technology", "Company"),
+        ]},
+    ]
+    graph_json = tmp_path / "graph.json"
+    gexf_file = tmp_path / "graph.gexf"
+    atomic_json(graph_json, blocks)
+    convert_json_to_gexf(str(graph_json), str(gexf_file))
+
+    chunk_map = {b["chunk_id"]: b["content"] for b in blocks}
+    enc = Encoder(vectors)
+    store = EvidenceStore.build(blocks, chunk_map, enc)
+    hierarchy = build_hierarchy(store, enc, enriched=True, source_order=occurrence_order(blocks))
+
+    # Blind label router guesses wrong parent topic ('Finance' > 'Company'), while gold fact lives under 'Technology' > 'Company'.
+    monkeypatch.setattr("canon.routing.baseline.choose_topics_from_graph", lambda *args, **kwargs: ["Finance"])
+    monkeypatch.setattr("canon.routing.baseline.choose_subtopics_for_topic", lambda **kwargs: ["Company"])
+
+    rt = runtime(top_k1=2, top_k2=1, get_graph_gexf_file=lambda: gexf_file)
+    cfg = method(index=True, routing="baseline", bridge=False, balance=True)
+    retriever = CanonRetriever(store, hierarchy, enc, cfg, rt, client=object())
+    result = retriever.retrieve("Who acquired DeepMind in 2014?", top_k1=2, top_k2=1)
+
+    assert result["diagnostics"]["routing"]["graph_source"] == "gexf"
+    assert result["diagnostics"]["index_enriched"] is True
+    assert result["diagnostics"]["materialization"]["scoped_materialization"] is False
+    assert result["diagnostics"]["materialization"]["baseline_unscoped"] is True
+    # Merged GEXF subtopic 'Company' pulls in c_tech, and enriched anchor+lexical scoring ranks c_tech #1!
+    assert result["chunks"] == ["c_tech"]
+
 
 
 def test_null_queries_remain_regular_questions(tmp_path):

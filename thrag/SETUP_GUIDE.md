@@ -131,8 +131,11 @@ python generate/answer_generation_short.py --dataset my_dataset --short-prompt p
 
 Keep dataset-specific variants in separate `.py` files under `prompt/`, using
 the style of `answer_short.py` and adjusting instructions for the dataset.
-Pass the file path through `--short-prompt`, for example
-`prompt/answer_short_my_dataset.py` after creating that file. Each file must
+The repository includes `prompt/answer_short_2wiki.py` for 2WikiMultiHopQA and
+`prompt/answer_short_musique.py` for MuSiQue-Ans; select either with
+`--short-prompt`. For a new dataset, pass the file path through
+`--short-prompt`, for example `prompt/answer_short_my_dataset.py` after
+creating that file. Each file must
 export a nonempty `ANSWER_PROMPT` string containing `{{context}}` and
 `{{question}}`. It may also export a nonempty `SHORT_SYSTEM_PROMPT` string;
 omitting that variable uses the system message from `prompt/answer_short.py`.

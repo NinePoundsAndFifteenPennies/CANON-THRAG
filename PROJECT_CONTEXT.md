@@ -1,6 +1,6 @@
  # CANON-THRAG 项目上下文与进度
 
-更新：2026-12-10（Asia/Shanghai）。本文件是唯一进度入口；文档职责见 [导航](README.md#documents)。
+更新：2026-12-16（Asia/Shanghai）。本文件是唯一进度入口；文档职责见 [导航](README.md#documents)。
 
 ## 目标与范围
 
@@ -15,6 +15,7 @@
 - 入口支持逐题续跑、模型调用与耗时记录，也可复用每题已选路径比较证据分配。操作见[服务器运行指南](thrag/canon/USAGE.md)。
 - 配套[回归用例](thrag/tests/test_canon.py)已更新至 `2b66505`。新版服务器回归及端到端实验结果待记录。
 - 已新增 HotpotQA、MultiHop-RAG 的离线检索评测，支持同一轮比较原 TH-RAG、CANON 和各消融的保存日志。用法见 [服务器说明](thrag/SETUP_GUIDE.md#retrieval-evaluation)，指标和分母见 [评测口径](docs/resource_audit.md#retrieval-scoring)。
+- 已为新增的 2WikiMultiHopQA 与 MuSiQue-Ans 添加精简短答模板 `thrag/prompt/answer_short_2wiki.py`、`thrag/prompt/answer_short_musique.py`，通过 `--short-prompt` 选择；尚未据此运行生成实验。
 
 <a id="validation"></a>
 ## 已有验证记录
@@ -35,11 +36,14 @@
 - 1,000 条版本的 `metadata.json` 与 `qa.json` 顺序完全对应；119 条 `null_query` 的 evidence 为空并标记为 preparation issue，但其答案可用于判断模型是否正确回答 `Insufficient information.`。
 - HotpotQA：1,000 条抽样已检查，无空答案、空 supporting facts 或不完整 supporting fact。
 - UltraDomain：原始 JSONL 位于 `/home/data/panzheng/canon-thrag/datasets/UltraDomain/`（Agriculture、CS、Legal、Mix 四份），来自 Hugging Face `TommyChien/UltraDomain`（dataset commit `aa8a51d523f8fc3c5a0ab90dd16b7f6b9dbb5d0d`，apache-2.0）。已生成可直接运行的 `/home/data/panzheng/canon-thrag/data/ultradomain_agriculture`、`ultradomain_cs`、`ultradomain_legal`、`ultradomain_mix`：每个域固定 100 条 QA。Agri/CS 源文件恰好 100 条，保留全部记录和文件顺序；Legal 从 438 条、Mix 从 130 条中用 seed 42 无放回抽样。`contexts.txt` 写入各域全部 released 文档，去重后为 12/10/94/61 篇；Agri/CS 的 `context_id` 完整，四个子集的源 `length` 合计为 1,949,526/2,047,866/4,773,793/611,161，与 Table 1 的 1.9M/2.0M/4.7M/602K 一致。统一采用 100 题/域，不采用论文每域 125 题。Legal 源文件有 11 组重复问题（23 条），seed 42 样本含其中 1 组 2 条，已保留并在 metadata 标记。
+- 2WikiMultiHopQA：原始 dev Parquet 位于 `/home/data/panzheng/canon-thrag/datasets/2WikiMultiHopQA/dev.parquet`，来自 Hugging Face `xanhho/2WikiMultihopQA`（apache-2.0，经 `hf-mirror.com` 下载，sha256 `c0d8b60b9026b728fb07ad74c5252a0f188f6942e8ba5c02df4dfa369502ea8d`）。已生成 `/home/data/panzheng/canon-thrag/data/2wiki_1000`：从 12,576 条 dev 中用 seed 42 采样 1,000 条（compositional 449、comparison 225、bridge_comparison 219、inference 107），`contexts.txt` 去重后为 6,298 段（约 2.8 MB）；metadata 中 supporting facts 完整，无异常。
+- MuSiQue：原始 answerable dev JSONL 位于 `/home/data/panzheng/canon-thrag/datasets/MuSiQue/musique_ans_v1.0_dev.jsonl`，来自 Hugging Face `dgslibisey/MuSiQue`（MuSiQue 官方数据许可 CC BY 4.0，经 `hf-mirror.com` 下载，sha256 `15fa63794d18a94ce12411aca6e2327e65b6e83b0b1490efab3f1962e48abf3b`）。已生成 `/home/data/panzheng/canon-thrag/data/musique_1000`：从 2,417 条中用 seed 42 采样 1,000 条（2/3/4 跳为 535/318/147），`contexts.txt` 去重后为 11,515 段（约 5.6 MB）；样本含 2 组重复问题（4 条）已在 metadata 标记，支持段落与 decomposition 无异常，answer_aliases 已保留在 metadata。
 
-转换算法、metadata 字段和脚本命令仅在 [数据脚本说明](scripts/README.md)维护；运行目录及产物布局见 [服务器说明](thrag/SETUP_GUIDE.md#dataset)。
+新数据集尚未运行抽取或问答。转换算法、metadata 字段和脚本命令仅在 [数据脚本说明](scripts/README.md)维护；运行目录及产物布局见 [服务器说明](thrag/SETUP_GUIDE.md#dataset)。
 
 ## 待解决与下一步
 
 1. 核对新版的服务器回归、分支索引及固定少量问题的问答结果，记录实际提交、配置、问题 ID、模型、缓存和结果路径。
 2. 固定题集和预算，比较证据句视图、路由方式与证据分配策略。原 TH-RAG 对照从原入口运行。
 3. 用新版保存的日志评测 HotpotQA 和 MultiHop-RAG，核对证据召回、共同题集分母及在线开销。
+4. 为 2WikiMultiHopQA 和 MuSiQue 补充检索评测 gold 构建与答案别名评测（当前 `judge_retrieval.py` 仅支持 HotpotQA、MultiHop-RAG；MuSiQue 的 `answer_aliases` 暂存在 metadata），再对两个新数据集使用对应短答模板运行抽取与问答。

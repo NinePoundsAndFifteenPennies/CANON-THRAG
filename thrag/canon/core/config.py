@@ -19,8 +19,8 @@ def parse_bool(value: str) -> bool:
 @dataclass(frozen=True)
 class CanonConfig:
     index: bool = True
-    routing: str = "hybrid"
-    bridge: bool = True
+    routing: str = "a"
+    bridge: bool = False
     balance: bool = True
     seed_sentences: int = 32
     seed_labels: int = 32
@@ -40,11 +40,19 @@ class CanonConfig:
     bridge_weight: float = 0.20
     coverage_weight: float = 0.30
     coverage_anchor_fraction: float = 0.50
+    fact_mode: str = "off"
+    fact_layout: str = "notes"
+    fact_input_tokens: int = 12288
+    fact_output_tokens: int = 512
 
     def __post_init__(self) -> None:
         allowed_routing = {"baseline", "a", "b", "hybrid"}
         if self.routing not in allowed_routing:
             raise ValueError(f"CANON_ROUTING must be one of {sorted(allowed_routing)}")
+        if self.fact_mode not in {"off", "chain", "rank"}:
+            raise ValueError("CANON_FACT_MODE must be off, chain or rank")
+        if self.fact_layout not in {"front", "tail", "notes"}:
+            raise ValueError("CANON_FACT_LAYOUT must be front, tail or notes")
         for field in fields(self):
             value = getattr(self, field.name)
             if type(field.default) is bool and not isinstance(value, bool):

@@ -16,10 +16,12 @@ def choose_chunks(
     hierarchy: HierarchyArtifacts, k2: int, coverage_weight: float, score_scale: float,
     *, raw_scores: dict[int, float] | None = None, anchor_fraction: float = 0.5,
     route_scores: dict[Branch, float] | None = None,
+    unscoped_subtopics: bool = False,
     diagnostics: dict[str, Any] | None = None,
 ) -> tuple[list[str], set[int], int]:
     raw_scores = scores if raw_scores is None else raw_scores
     selected_paths = set(paths)
+    selected_subtopics = {subtopic for _topic, subtopic in paths} if unscoped_subtopics else set()
     relevance: dict[str, float] = {}
     support: dict[str, dict[Branch, float]] = defaultdict(dict)
     representative: dict[str, int] = {}
@@ -27,6 +29,7 @@ def choose_chunks(
     branch_strength: dict[Branch, float] = defaultdict(float)
     for index in indices:
         quality = max(0.0, min(1.0, scores[index] / score_scale))
+        raw_quality = max(0.0, min(1.0, raw_scores[index]))
         for occurrence in store.records[index].occurrences:
             chunk = occurrence.chunk_id
             relevance[chunk] = max(relevance.get(chunk, 0.0), quality)
@@ -36,11 +39,18 @@ def choose_chunks(
             raw_previous = raw_representative.get(chunk)
             if raw_previous is None or (-raw_scores[index], store.records[index].id) < (-raw_scores[raw_previous], store.records[raw_previous].id):
                 raw_representative[chunk] = index
-            for path in selected_paths.intersection(hierarchy.occurrence_paths[occurrence.id]):
-                support[chunk][path] = max(support[chunk].get(path, 0.0), quality)
-                branch_strength[path] = max(branch_strength[path], max(0.0, min(1.0, raw_scores[index])))
+            if unscoped_subtopics:
+                for _topic, subtopic in hierarchy.occurrence_paths[occurrence.id]:
+                    if subtopic in selected_subtopics:
+                        unit: Branch = ("*", subtopic)
+                        support[chunk][unit] = max(support[chunk].get(unit, 0.0), quality)
+                        branch_strength[unit] = max(branch_strength[unit], raw_quality)
+            else:
+                for path in selected_paths.intersection(hierarchy.occurrence_paths[occurrence.id]):
+                    support[chunk][path] = max(support[chunk].get(path, 0.0), quality)
+                    branch_strength[path] = max(branch_strength[path], raw_quality)
 
-    if route_scores:
+    if route_scores and not unscoped_subtopics:
         peak_route = max((max(0.0, float(route_scores.get(path, 0.0))) for path in branch_strength), default=0.0)
         if peak_route > 0.0:
             for path in list(branch_strength):

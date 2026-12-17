@@ -1,4 +1,4 @@
-"""Local-only utilities for the two dataset preparation entry points."""
+"""Local-only utilities shared by the dataset preparation entry points."""
 
 from __future__ import annotations
 
@@ -61,6 +61,7 @@ def validate_questions(
     query_field: str,
     *,
     require_ids: bool = False,
+    id_field: str = "id",
     require_unique_queries: bool = False,
     require_unique_records: bool = False,
 ) -> dict[str, int]:
@@ -83,14 +84,14 @@ def validate_questions(
             )
         seen_queries.setdefault(query, index)
 
-        if require_ids or "id" in record:
-            record_id = record.get("id")
+        if require_ids or id_field in record:
+            record_id = record.get(id_field)
             if (
                 isinstance(record_id, bool)
                 or not isinstance(record_id, (str, int))
                 or (isinstance(record_id, str) and not record_id.strip())
             ):
-                raise PreparationError(f"Record {index} has a missing or invalid id")
+                raise PreparationError(f"Record {index} has a missing or invalid {id_field}")
             identity = (type(record_id).__name__, record_id)
             if identity in seen_ids:
                 raise PreparationError(

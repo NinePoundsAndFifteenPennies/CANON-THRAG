@@ -20,6 +20,8 @@ from canon.core.artifacts import PreparedArtifacts, artifact_lock, dependency_ve
 from canon.core.config import CanonConfig, parse_bool
 from canon.core.io import atomic_json, atomic_jsonl, digest, file_digest, read_json
 from canon.core.telemetry import MeteredClient, record_calls
+from canon.allocation.facts import FactOrganizer
+from canon.evidence_replay import EvidenceReplay
 from canon.retriever import CanonRetriever
 from canon.routing.replay import ReplayOnlyRouter, RoutingReplay, routing_signature
 
@@ -93,8 +95,9 @@ def load_questions(runtime: Any, indices: list[int] | None, limit: int | None) -
 
 
 def make_answerer(
-    runtime: Any, prepared: PreparedArtifacts, retriever: CanonRetriever, client: Any, stage: str,
+    runtime: Any, prepared: PreparedArtifacts | EvidenceReplay, retriever: Any, client: Any, stage: str,
     short_prompt: ShortAnswerPrompt | None = None,
+    organizer: FactOrganizer | None = None,
 ) -> Any:
     from generate.graph_rag import GraphRAG
 
@@ -111,15 +114,17 @@ def make_answerer(
     return GraphRAG(
         dataset_name=runtime.dataset_name, answer_prompt=prompt, system_prompt=system,
         default_top_k1=k1, default_top_k2=k2, temperature=temperature, max_output_tokens=output_tokens,
-        retriever=retriever, client=client, config=runtime, chunk_map=prepared.store.chunk_map,
+        retriever=retriever, client=client, config=runtime, evidence_organizer=organizer,
+        chunk_map=prepared.chunk_map if isinstance(prepared, EvidenceReplay) else prepared.store.chunk_map,
     )
 
 
 def run_questions(
     stage: str, directory: Path, fingerprint: str, questions: list[dict[str, Any]], runtime: Any,
-    prepared: PreparedArtifacts, retriever: CanonRetriever, client: Any, force: bool,
+    prepared: PreparedArtifacts | EvidenceReplay, retriever: CanonRetriever | None, client: Any, force: bool,
     short_prompt: ShortAnswerPrompt | None = None,
     replay: RoutingReplay | None = None,
+    organizer: FactOrganizer | None = None,
 ) -> dict[str, Any]:
     selected = load_short_prompt(short_prompt) if stage == "generate_short" else None
     prompt_meta = {"short_prompt": selected.metadata()} if selected is not None else {}
@@ -147,20 +152,27 @@ def run_questions(
         if hasattr(local, "rag"):
             local.rag.last_retrieval = {}
         try:
-            query_retriever = retriever.with_routing(question["query"], replay.load(question)) if replay is not None else retriever
+            if isinstance(prepared, EvidenceReplay):
+                query_retriever = prepared.for_question(question)
+            elif replay is not None:
+                query_retriever = retriever.with_routing(question["query"], replay.load(question))
+            else:
+                query_retriever = retriever
             if stage == "retrieve":
                 retrieval = query_retriever.retrieve(question["query"])
                 answer, context_tokens = None, 0
             else:
                 if not hasattr(local, "rag"):
-                    local.rag = make_answerer(runtime, prepared, query_retriever, client, stage, selected)
+                    local.rag = make_answerer(runtime, prepared, query_retriever, client, stage, selected, organizer)
                 local.rag.retriever = query_retriever
                 with record_calls(calls, "answer"):
                     answer, _elapsed, context_tokens = local.rag.answer(question["query"])
                 retrieval = local.rag.last_retrieval
+            fact_selection = retrieval["diagnostics"].get("fact_selection")
             row.update(status="ok", result=answer, retrieval=retrieval, meta={
                 "total_spent": retrieval["diagnostics"]["seconds"]["retrieval"],
                 "context_tokens": context_tokens, "answer_calls": calls,
+                **({"fact_calls": fact_selection["calls"]} if fact_selection is not None else {}),
                 "wall_seconds": perf_counter() - started,
                 **prompt_meta,
             })
@@ -201,6 +213,12 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     runtime = get_config(args.dataset)
     cli_short_prompt = getattr(args, "short_prompt", None)
     replay_source = getattr(args, "routing_from", None)
+    evidence_source = getattr(args, "evidence_from", None)
+    facts_source = getattr(args, "facts_from", None)
+    if facts_source and not evidence_source:
+        raise ValueError("--facts-from requires --evidence-from to bind IDs to their original evidence")
+    if evidence_source and args.steps not in (["generate_short"], ["generate_long"]):
+        raise ValueError("--evidence-from requires a single generate_short or generate_long step")
     if cli_short_prompt is not None and "generate_short" not in args.steps:
         raise ValueError("--short-prompt requires the generate_short stage.")
     if replay_source is not None and not any(step in args.steps for step in ("retrieve", "generate_short", "generate_long")):
@@ -211,13 +229,17 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         print(f"Short-answer prompt: {selected_prompt.source}", flush=True)
     overrides = {field.name: getattr(args, field.name) for field in fields(CanonConfig) if getattr(args, field.name, None) is not None}
     method = CanonConfig.from_env(**overrides)
-    encoder = get_cpu_e5_encoder(runtime.e5_model_path, runtime.e5_batch_size, runtime.e5_max_length)
-    prepared = prepare_artifacts(runtime, method, encoder, force=args.force and "prepare" in args.steps)
-    print(f"Evidence artifacts: {prepared.evidence_dir}\nRouting index: {prepared.hierarchy_dir} "
-          f"(enriched={method.index})", flush=True)
     steps = [step for step in STEPS if step in args.steps and step != "prepare"]
-    if not steps:
-        return {"prepared": True}
+    if getattr(args, "fact_mode", None) in ("chain", "rank") and not any(s.startswith("generate_") for s in steps):
+        raise ValueError("Fact selection runs during generate_short or generate_long")
+    print(f"CANON index={method.index} routing={method.routing} bridge={method.bridge} "
+          f"balance={method.balance} fact_mode={method.fact_mode} fact_layout={method.fact_layout}", flush=True)
+    if not evidence_source:
+        encoder = get_cpu_e5_encoder(runtime.e5_model_path, runtime.e5_batch_size, runtime.e5_max_length)
+        prepared = prepare_artifacts(runtime, method, encoder, force=args.force and "prepare" in args.steps)
+        print(f"Evidence artifacts: {prepared.evidence_dir}\nRouting index: {prepared.hierarchy_dir}", flush=True)
+        if not steps:
+            return {"prepared": True}
     questions, qa_hash = load_questions(runtime, args.question_indices, args.limit)
     root = runtime.project_root
     source_files = list((root / "canon").rglob("*.py")) + [
@@ -228,14 +250,25 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         root / "config.py", root / "model_services.py",
     ]
     runtime_info = runtime_identity(runtime)
-    route_signature = routing_signature(runtime, method, prepared, runtime_info)
+    if evidence_source:
+        prepared = EvidenceReplay(evidence_source, steps[0], qa_hash, method, runtime)
+        print(f"Replaying exact evidence from {evidence_source}", flush=True)
+        if facts_source:
+            prepared.load_facts(facts_source, method.fact_mode, questions)
+            print(f"Replaying saved fact groups from {facts_source} (no selection calls)", flush=True)
+        artifacts, route_signature = prepared.artifacts, None
+    else:
+        artifacts = prepared.identity
+        route_signature = routing_signature(runtime, method, prepared, runtime_info)
     replay = RoutingReplay(Path(replay_source), route_signature) if replay_source is not None else None
     identity = {
         "schema": 2, "method": method.to_dict(), "runtime": runtime_info,
-        "artifacts": prepared.identity, "qa_sha256": qa_hash, "questions": questions,
+        "artifacts": artifacts, "qa_sha256": qa_hash, "questions": questions,
         "source_sha256": source_fingerprint(source_files, root),
         "routing_signature": route_signature, "routing_replay": replay.metadata() if replay is not None else None,
     }
+    if evidence_source:
+        identity["evidence_replay"] = prepared.metadata
     if selected_prompt is not None:
         identity["short_prompt"] = selected_prompt.snapshot()
     fingerprint = digest(identity)
@@ -254,10 +287,13 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         if (replay is None and method.routing != "a") or any(step.startswith("generate_") for step in steps):
             raw_client = create_chat_client(runtime)
         client = MeteredClient(raw_client) if raw_client is not None else None
-        retriever = CanonRetriever(
-            prepared.store, prepared.hierarchy, encoder, method, runtime, client,
-            router=ReplayOnlyRouter() if replay is not None else None, sentence_vectors=prepared.sentence_vectors,
-        )
+        organizer = FactOrganizer(method, runtime, client) if method.fact_mode != "off" else None
+        retriever = None
+        if not evidence_source:
+            retriever = CanonRetriever(
+                prepared.store, prepared.hierarchy, encoder, method, runtime, client,
+                router=ReplayOnlyRouter() if replay is not None else None, sentence_vectors=prepared.sentence_vectors,
+            )
         with artifact_lock(directory):
             atomic_json(manifest_path, manifest)
             for step in steps:
@@ -265,7 +301,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 atomic_json(manifest_path, manifest)
                 result = run_questions(
                     step, directory / step, fingerprint, questions, runtime, prepared, retriever, client,
-                    args.force, short_prompt=selected_prompt, replay=replay,
+                    args.force, short_prompt=selected_prompt, replay=replay, organizer=organizer,
                 )
                 manifest["stages"][step] = result
                 atomic_json(manifest_path, manifest)
@@ -282,10 +318,17 @@ def build_parser() -> argparse.ArgumentParser:
     add_short_prompt_argument(parser)
     parser.add_argument("--steps", nargs="+", choices=STEPS, default=["prepare", "generate_short"])
     parser.add_argument("--run-id", type=safe_name)
-    parser.add_argument("--routing-from", type=Path, help="Reuse per-question routes from the same index and router")
+    replay = parser.add_mutually_exclusive_group()
+    replay.add_argument("--routing-from", type=Path, help="Reuse per-question routes from the same index and router")
+    replay.add_argument("--evidence-from", type=Path, help="Reuse saved chunks and evidence sentences from a CANON run")
+    parser.add_argument("--facts-from", type=Path, help="Reuse fact IDs selected on the same --evidence-from run")
     parser.add_argument("--force", action="store_true", help="Repeat selected stages. Include prepare to rebuild the offline index.")
     parser.add_argument("--index", type=parse_bool, metavar="on|off", help="Zero-LLM routing-oriented enriched index")
     parser.add_argument("--routing", choices=("baseline", "a", "b", "hybrid"))
+    parser.add_argument("--fact-mode", choices=("off", "chain", "rank"), help="Organize selected facts before answering")
+    parser.add_argument("--fact-layout", choices=("front", "tail", "notes"), help="Place selected facts in the answer context")
+    parser.add_argument("--fact-input-tokens", type=int)
+    parser.add_argument("--fact-output-tokens", type=int)
     for name in ("bridge", "balance"):
         parser.add_argument(f"--{name}", type=parse_bool, metavar="on|off")
     selection = parser.add_mutually_exclusive_group()

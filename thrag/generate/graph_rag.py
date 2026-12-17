@@ -37,6 +37,7 @@ class GraphRAG:
         client: Any = None,
         config: Any = None,
         chunk_map: dict[str, str] | None = None,
+        evidence_organizer: Any = None,
     ) -> None:
         self.config = config if config is not None else get_config(dataset_name)
         self.dataset_name = dataset_name
@@ -46,6 +47,7 @@ class GraphRAG:
         self.default_top_k2 = default_top_k2
         self.temperature = temperature
         self.max_output_tokens = max_output_tokens
+        self.evidence_organizer = evidence_organizer
 
         self.client = client if client is not None else create_chat_client(self.config)
         self.chunk_map = chunk_map if chunk_map is not None else self._load_chunk_map(self.config.get_kv_store_file())
@@ -120,7 +122,10 @@ class GraphRAG:
         if not chunk_ids:
             return "I do not have enough retrieved evidence to answer this question.", elapsed, 0
 
-        context = self.compose_context(chunk_ids, edges_meta)
+        prefix = suffix = ""
+        if self.evidence_organizer is not None:
+            prefix, edges_meta, suffix = self.evidence_organizer(query, retrieval)
+        context = prefix + self.compose_context(chunk_ids, edges_meta) + suffix
         prompt = self.answer_prompt.replace("{{question}}", query).replace("{{context}}", context)
         response = create_answer_completion(
             self.client,

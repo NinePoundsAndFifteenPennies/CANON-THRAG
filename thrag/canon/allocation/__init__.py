@@ -21,6 +21,7 @@ class Allocator:
         ranked = sorted(indices, key=lambda index: (-scores[index], self.store.records[index].id))
         covered = None
         coverage_diagnostics = {}
+        is_baseline_router = self.config.routing == "baseline" or routing.diagnostics.get("mode") == "baseline"
         if self.config.balance:
             chunks, mandatory, covered = choose_chunks(
                 indices, scores, routing.paths, self.store, self.hierarchy, k2,
@@ -28,6 +29,7 @@ class Allocator:
                 raw_scores={index: float(context.sentence_scores[index]) for index in indices},
                 anchor_fraction=self.config.coverage_anchor_fraction,
                 route_scores=routing.scores,
+                unscoped_subtopics=not self.hierarchy.enriched or is_baseline_router,
                 diagnostics=coverage_diagnostics,
             )
             selected = set(mandatory)

@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 
 from canon.allocation import Allocator
+from canon.allocation.materialize import materialize_subgraph
 from canon.core.config import CanonConfig
 from canon.core.contracts import QueryContext
 from canon.core.evidence import EvidenceStore
@@ -70,7 +71,11 @@ class CanonRetriever:
                 "seconds": {"retrieval": perf_counter() - started},
             }) from exc
         routed_at = perf_counter()
-        candidates, materialization = self.hierarchy.materialize_candidates(routing, self.store)
+        candidates, materialization = materialize_subgraph(
+            context, routing, self.hierarchy, self.store,
+            routing_mode=self.config.routing,
+            anchor_top_sentences=self.config.bridge_seed_sentences,
+        )
         fallback = None
         if not candidates:
             candidates = list(range(len(self.store.records)))
