@@ -1,19 +1,18 @@
  # CANON-THRAG 项目上下文与进度
 
-更新：2026-12-16（Asia/Shanghai）。本文件是唯一进度入口；文档职责见 [导航](README.md#documents)。
+更新：2026-12-19（Asia/Shanghai）。本文件是唯一进度入口；文档职责见 [导航](README.md#documents)。
 
 ## 目标与范围
 
-基于 TH-RAG 做 CANON-THRAG，目标是形成支持 CCF-C 投稿的研究结果。当前方案在原始层级上构建分支增强索引，用双端扩散和证据卡片选择路径，再通过证据接力和分支覆盖组织多跳回答。[方案与模块边界](docs/idea_digest.md)
+基于 TH-RAG 做 CANON-THRAG，目标是形成支持 CCF-B 投稿的研究结果。当前代码与主方法锁定为 **4.2 版**（提交 `93508e1`）：离线构建**零 LLM 面向路由的增强索引**（原句多来源保留、代词/缺实体句的层次路径与三元组锚定重编码 + BM25 词法融合、多中心代表句分支草图与三通道跨分支耦合边），在线采用**零 LLM 双端扩散路由（`Route A`）+ 两层特异性门控子图物化 + 相关性保护分支覆盖分配（`Balance`）**，每题仅在最终回答阶段调用 1 次生成模型。
 
 ## 已完成与当前状态
 
-- 论文事实、方案、实现差异和配置说明已各有独立维护位置；研究笔记及源文证据保留原文。
+- 论文事实、方案、实现差异和配置说明已各有独立维护位置；研究笔记及源文证据保留原文（`docs/idea_digest.md` 与 `thrag/canon/USAGE.md` 仍保留 v3 蒸馏描述，待论文定稿阶段同步至 4.2）。
 - 模型适配已改为用户部署的 Qwen3.5-9B，本版采用非思考模式；抽取协议调整和分词器切换已完成本地修改并推送。部署参数的唯一文档来源是 [配置模板](thrag/.env.example)，行为说明见 [配置参考](docs/config_reference.md)。
 - 抽取已统一为每 chunk 至多 110 条三元组，使用请求级 JSON Schema 与严格落盘校验；首轮失败按 dataset 记录并继续其他 chunk。独立修复入口为 [repair_graph.py](thrag/index/repair_graph.py)，沿用原 KV 身份合并；pipeline 在抽取后及后续阶段前检查失败，自动修复一次，未解决则停止并保留成功结果与剩余记录。断点进度只由 KV 与 graph 判断，与 fail 逻辑完全分离：不带 `--force` 时保留非连续合法块、只补缺块并从落盘数量继续进度；带 `--force` 时所有选定阶段从头重建。续建加载原 fail 状态且不做对账、筛选或补写，之后仍只在成功时移除对应条目、失败时更新对应条目。
-- 新版 [CANON](thrag/canon/) 已提交（`ae5d059`），由分支蒸馏和基于事实的跨分支转移取代旧归一化。三种证据句视图、各路由及证据分配均共用分支索引。固定 Hybrid 并单独关闭整个索引增强的对照仍缺入口。
-- 入口支持逐题续跑、模型调用与耗时记录，也可复用每题已选路径比较证据分配。操作见[服务器运行指南](thrag/canon/USAGE.md)。
-- 配套[回归用例](thrag/tests/test_canon.py)已更新至 `2b66505`。新版服务器回归及端到端实验结果待记录。
+- 4.2 版 [CANON](thrag/canon/) 已提交（`93508e1`），并已完成 HotpotQA 与 MultiHop-RAG 各 1,000 题的主实验及消融评测（产物同步于本地 `tmp/results/`）：`v4_2_route_a_short` 在两套数据上均显著优于同配置原 TH-RAG（HotpotQA 938 题对齐口径 F1 `71.47%` vs `67.18%`；MultiHop 1,000 题 F1 `69.80%` vs `66.90%`），同时每题在线请求由 ~11.9 次降至 1.0 次、单题墙钟耗时由 ~62–63s 降至 ~11.4–11.5s。4.3/4.4 的证据重排探索在 MultiHop 上增加误拒答而掉点，暂不纳入主方法。
+- 已新增仓库级无图与扁平检索对照入口 [scripts/run_flat_controls.py](scripts/run_flat_controls.py)（支持 `naive_chunks`、`global_raw`、`global_raw_bm25`、`global_fused` 四种模式，操作说明见 [脚本说明](scripts/README.md#flat-controls)）及配套回归测试 [test_flat_controls.py](thrag/tests/test_flat_controls.py)。
 - 已新增 HotpotQA、MultiHop-RAG 的离线检索评测，支持同一轮比较原 TH-RAG、CANON 和各消融的保存日志。用法见 [服务器说明](thrag/SETUP_GUIDE.md#retrieval-evaluation)，指标和分母见 [评测口径](docs/resource_audit.md#retrieval-scoring)。
 - 已为新增的 2WikiMultiHopQA 与 MuSiQue-Ans 添加精简短答模板 `thrag/prompt/answer_short_2wiki.py`、`thrag/prompt/answer_short_musique.py`，通过 `--short-prompt` 选择；尚未据此运行生成实验。
 
@@ -43,7 +42,7 @@
 
 ## 待解决与下一步
 
-1. 核对新版的服务器回归、分支索引及固定少量问题的问答结果，记录实际提交、配置、问题 ID、模型、缓存和结果路径。
-2. 固定题集和预算，比较证据句视图、路由方式与证据分配策略。原 TH-RAG 对照从原入口运行。
-3. 用新版保存的日志评测 HotpotQA 和 MultiHop-RAG，核对证据召回、共同题集分母及在线开销。
-4. 为 2WikiMultiHopQA 和 MuSiQue 补充检索评测 gold 构建与答案别名评测（当前 `judge_retrieval.py` 仅支持 HotpotQA、MultiHop-RAG；MuSiQue 的 `answer_aliases` 暂存在 metadata），再对两个新数据集使用对应短答模板运行抽取与问答。
+1. 在服务器上用 [scripts/run_flat_controls.py](scripts/run_flat_controls.py) 补跑无图基线 `naive_chunks` 与无图结构全局句子检索 `global_raw`（按需补齐 MultiHop 的 `Route A` 配对 `no_i_route_a`），并用 `judge_retrieval.py`、`judge_F1.py` 统一评测。
+2. 规划并补齐 CCF-B 主表所需的其他外部 Graph-based RAG 基线，统一 HotpotQA 全部 1,000 题（消除 62 条首尾空格题在原 `judge_F1.py` 中的漏配）的答案评测口径。
+3. 为 2WikiMultiHopQA 和 MuSiQue 补充检索评测 gold 构建与答案别名评测（当前 `judge_retrieval.py` 仅支持 HotpotQA、MultiHop-RAG；MuSiQue 的 `answer_aliases` 暂存在 metadata），再对新数据集使用对应短答模板运行抽取与问答。
+4. 围绕 4.2 实验结果梳理 CCF-B 论文主线与模块边界，定稿阶段同步更新 `docs/idea_digest.md` 与 `thrag/canon/USAGE.md`。

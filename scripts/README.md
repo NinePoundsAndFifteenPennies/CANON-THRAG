@@ -1,6 +1,6 @@
-# 数据准备脚本
+# 数据准备与对照实验脚本
 
-本文负责抽样与转换规则；TH-RAG 输入约定见 [服务器说明](../thrag/SETUP_GUIDE.md#dataset)，已生成数据及筛选结果只在 [项目上下文](../PROJECT_CONTEXT.md#data)记录。
+本文负责抽样与转换规则，以及仓库级无图/扁平检索对照脚本用法；TH-RAG 输入约定见 [服务器说明](../thrag/SETUP_GUIDE.md#dataset)，已生成数据及验证结果只在 [项目上下文](../PROJECT_CONTEXT.md#data)记录。
 
 各入口只读取本地原始数据、抽样和转换。不会下载数据、安装依赖、调用 API 或启动 TH-RAG。Python 3.10+；HotpotQA 和 2WikiMultiHopQA 读取 Parquet 需要服务器环境已有 `pyarrow`，其余入口仅使用标准库。`_prepare_common.py` 是所有入口共用的本地辅助模块；UltraDomain 四个入口另共用 `_prepare_ultradomain.py`，应一同拉取。
 
@@ -133,3 +133,34 @@ metadata 保留原始 `id`、`query/answer/answer_aliases/answerable/hop_count/q
 ## 运行后统计
 
 正常结束时打印源样本数、唯一性统计、seed、抽样数、源数据和抽样数据的 evidence 异常统计、实际写入的段落/文档数及三个文件路径。MultiHop 额外报告重复标题数、匹配状态计数和去重文档引用数。2WikiMultiHopQA 额外报告题型计数、支持事实统计和去重段落数；MuSiQue 报告跳数分布、重复问题统计、支持段落统计和去重段落数。UltraDomain 报告源记录数、seed、写出 QA/文档数、样本引用的文档数、重复问题统计与上下文 token 合计。异常输出到 stderr；QA 与 metadata 的数量、顺序和内容对齐在写文件前检查。
+
+<a id="flat-controls"></a>
+## 无图与扁平检索对照（`run_flat_controls.py`）
+
+`scripts/run_flat_controls.py` 复用 `thrag/.env` 与 `THRAG_STORAGE_ROOT` 的服务器存储路径，在不改动 `thrag/canon/` 核心包的前提下，输出与 CANON 相同布局的 `manifest.json`、`questions/` 逐题断点、`answers.json` 与 `retrievals.jsonl`（位于 `<storage_root>/results/canon/runs/<dataset>/<run-id>/`），可直接交给 `thrag/evaluate/judge_F1.py` 和 `thrag/evaluate/judge_retrieval.py` 评测。
+
+| `--mode` | 索引输入 | 锚定路径/三元组前缀 | BM25 词法融合 | 图路由与 Balance | 用途 |
+|---|---|---|---|---|---|
+| `naive_chunks` | 仅 `<dataset>_kv_store.json` 原文块 | 无（不读取图抽取结果） | 无 | 无 | 主表 Chunk 级无图 Dense NaiveRAG 基线（取 Top-`K2` 块，无 `[Evidence]` 段） |
+| `global_raw` | `EvidenceStore` 去重裸原句 `sentences.npy` | 无 | 无 | 无 | 消融表无图结构全局句子检索（取 Top-`K1` 裸句并扫描至多 `K2` 块） |
+| `global_raw_bm25` | `EvidenceStore` 去重裸原句 `sentences.npy` | 无 | 裸原句 BM25 | 无 | 无图结构下的裸句稠密 + 词法融合对照 |
+| `global_fused` | 增强索引 `anchor_sentences.npy` + `lexical_*` | 有（`[Topic / Subtopic \| S - R - O]`） | 锚定文本 BM25 | 无 | 固定锚定融合句分、仅关闭在线图扩散过滤与 Balance 的内部对照 |
+
+在服务器仓库根目录（或 `thrag/` 目录）激活环境后运行：
+
+```bash
+# 1. 仅准备缓存或仅跑零 LLM 离线检索（可先用 judge_retrieval.py 核对召回）
+python -u scripts/run_flat_controls.py --dataset multihop_1000 --mode naive_chunks --run-id v4_2_naive_chunks_short --steps prepare retrieve
+python -u scripts/run_flat_controls.py --dataset multihop_1000 --mode global_raw --run-id v4_2_global_raw_short --steps prepare retrieve
+
+# 2. 生成短答（可选 --reference-run 严格校验与已有主实验 QA/KV/模型/短答模板完全一致）
+python -u scripts/run_flat_controls.py --dataset multihop_1000 --mode naive_chunks \
+  --reference-run /home/data/panzheng/canon-thrag/results/canon/runs/multihop_1000/v4_2_route_a_short \
+  --run-id v4_2_naive_chunks_short --steps prepare generate_short
+
+python -u scripts/run_flat_controls.py --dataset multihop_1000 --mode global_raw \
+  --reference-run /home/data/panzheng/canon-thrag/results/canon/runs/multihop_1000/v4_2_route_a_short \
+  --run-id v4_2_global_raw_short --steps prepare generate_short
+```
+
+2WikiMultiHopQA 与 MuSiQue 需显式传 `--short-prompt prompt/answer_short_2wiki.py` 或 `prompt/answer_short_musique.py`。评测命令沿用 [服务器评测说明](../thrag/SETUP_GUIDE.md#run)。
